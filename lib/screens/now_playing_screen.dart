@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -84,10 +85,15 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
       await old?.dispose();
 
       try {
-        final controller = VideoPlayerController.networkUrl(
-          Uri.parse(videoUrl),
-          videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
-        );
+        final controller = videoUrl.startsWith('file://')
+            ? VideoPlayerController.file(
+                File(videoUrl.substring(7)),
+                videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+              )
+            : VideoPlayerController.networkUrl(
+                Uri.parse(videoUrl),
+                videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
+              );
         await controller.initialize();
         if (!mounted || _activeVideoUrl != videoUrl || syncGen != _videoSyncGeneration) {
           await controller.dispose();
@@ -748,6 +754,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
     final ds = DownloadService();
     final isDownloaded = ds.isDownloaded(song.id);
     final isDownloading = ds.isDownloading(song.id);
+    final isFailed = ds.isFailed(song.id);
 
     return NeumorphicBox(
       width: 54,
@@ -860,18 +867,18 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                   ? Icons.download_done_rounded
                   : (isDownloading
                       ? Icons.downloading_rounded
-                      : Icons.download_rounded),
+                      : (isFailed ? Icons.error_outline_rounded : Icons.download_rounded)),
               size: 22,
               color: isDownloaded
                   ? const Color(0xFF10B981)
-                  : (isDownloading ? p.primary : p.textSecondary),
+                  : (isFailed ? Colors.redAccent : (isDownloading ? p.primary : p.textSecondary)),
             ),
-            tooltip: isDownloaded ? 'Downloaded' : 'Download Song',
+            tooltip: isDownloaded ? 'Downloaded (Offline Ready)' : (isFailed ? 'Retry Download' : 'Download Song'),
             onPressed: () {
               if (isDownloaded) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
-                    content: Text('${song.title} is already saved offline'),
+                    content: Text('${song.title} is saved offline'),
                     action: SnackBarAction(
                       label: 'Delete',
                       textColor: const Color(0xFFEF4444),
@@ -881,10 +888,14 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                 );
               } else if (isDownloading) {
                 ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Downloading in Master Audio...')),
+                  const SnackBar(content: Text('Downloading audio for offline playback...')),
                 );
               } else {
-                DownloadService().startDownload(song);
+                if (isFailed) {
+                  DownloadService().retryDownload(song);
+                } else {
+                  DownloadService().startDownload(song);
+                }
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
                     content: Text('Downloading ${song.title}...'),

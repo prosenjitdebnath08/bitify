@@ -1,8 +1,10 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import '../services/download_service.dart';
 
-/// Performance-tuned artwork widget that decodes remote images at bounded
-/// target pixel dimensions, prevents rebuild flicker with [gaplessPlayback],
-/// and softly fades in on first load.
+/// Performance-tuned artwork widget that prefers locally saved offline cover
+/// images when present, decodes images at bounded pixel dimensions, prevents
+/// rebuild flicker with [gaplessPlayback], and softly fades in on first load.
 class CachedArtworkImage extends StatelessWidget {
   final String url;
   final double? width;
@@ -23,17 +25,56 @@ class CachedArtworkImage extends StatelessWidget {
     this.errorBuilder,
   });
 
+  Widget _fallback(BuildContext context, Object err, StackTrace? st) {
+    return errorBuilder?.call(context, err, st) ??
+        Container(
+          width: width,
+          height: height,
+          color: Colors.white12,
+          child: const Icon(Icons.music_note_rounded, color: Colors.white38),
+        );
+  }
+
   @override
   Widget build(BuildContext context) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) {
-      return errorBuilder?.call(context, 'Empty image URL', null) ??
-          Container(
-            width: width,
-            height: height,
-            color: Colors.white12,
-            child: const Icon(Icons.music_note_rounded, color: Colors.white38),
-          );
+      return _fallback(context, 'Empty image URL', null);
+    }
+
+    // 1. Direct local file path or file:// URI
+    if (trimmed.startsWith('/') || trimmed.startsWith('file://')) {
+      final filePath = trimmed.startsWith('file://') ? trimmed.substring(7) : trimmed;
+      final file = File(filePath);
+      if (file.existsSync()) {
+        return Image.file(
+          file,
+          width: width,
+          height: height,
+          fit: fit,
+          cacheWidth: cacheWidth,
+          cacheHeight: cacheHeight,
+          gaplessPlayback: true,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: _fallback,
+        );
+      }
+    }
+
+    // 2. Offline Vault locally cached artwork for this URL
+    final localCover = DownloadService().getLocalCoverPathForUrl(trimmed);
+    if (localCover != null) {
+      return Image.file(
+        File(localCover),
+        width: width,
+        height: height,
+        fit: fit,
+        cacheWidth: cacheWidth,
+        cacheHeight: cacheHeight,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: _fallback,
+      );
     }
 
     return Image.network(
@@ -54,13 +95,7 @@ class CachedArtworkImage extends StatelessWidget {
           child: child,
         );
       },
-      errorBuilder: errorBuilder ??
-          (_, __, ___) => Container(
-                width: width,
-                height: height,
-                color: Colors.white12,
-                child: const Icon(Icons.music_note_rounded, color: Colors.white38),
-              ),
+      errorBuilder: _fallback,
     );
   }
 }

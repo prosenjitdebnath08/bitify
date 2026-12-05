@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/music_models.dart';
 import '../data/mock_music_repository.dart';
 import '../services/audio_dsp_service.dart';
+import '../services/download_service.dart';
 import '../services/music_api_service.dart';
 import '../services/spotify_algorithm_service.dart';
 import '../services/theme_color_service.dart';
@@ -28,6 +30,7 @@ class MusicPlayerState extends ChangeNotifier {
   static const String _prefHistoryKey = 'bitify_history_v1';
   static const String _prefLikedIdsKey = 'bitify_liked_ids_v1';
   static const String _prefCustomPlaylistsKey = 'bitify_custom_playlists_v1';
+  static const String _prefCachedCatalogKey = 'bitify_cached_catalog_v1';
 
   Song? _currentSong;
   String? _resolvedAudioUrl;
@@ -35,6 +38,14 @@ class MusicPlayerState extends ChangeNotifier {
   String? get currentYoutubeVideoUrl => _currentYoutubeVideoUrl;
   bool _isPlaying = false;
   final ValueNotifier<int> positionNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<bool> isOfflineNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<String?> playbackErrorNotifier = ValueNotifier<String?>(null);
+  bool get isOffline => isOfflineNotifier.value;
+  Timer? _connectivityTimer;
+
+  /// Optional test hook to override network reachability checks cleanly in unit tests.
+  @visibleForTesting
+  static Future<bool> Function()? connectivityOverride;
   int get _positionSeconds => positionNotifier.value;
   set _positionSeconds(int v) => positionNotifier.value = v;
   int _durationSeconds = 0;
@@ -185,6 +196,96 @@ class MusicPlayerState extends ChangeNotifier {
     AudioDspService.init();
   }
 
+  /// Fast DNS check to update [isOfflineNotifier]. Never throws and cancels cleanly on dispose.
+  Future<bool> checkConnectivity() async {
+    if (connectivityOverride != null) {
+      final online = await connectivityOverride!();
+      isOfflineNotifier.value = !online;
+      return online;
+    }
+
+    final completer = Completer<bool>();
+    _connectivityTimer?.cancel();
+    _connectivityTimer = Timer(const Duration(seconds: 2), () {
+      if (!completer.isCompleted) completer.complete(false);
+    });
+
+    unawaited(
+      InternetAddress.lookup('one.one.one.one').then((res) {
+        final online = res.isNotEmpty && res.first.rawAddress.isNotEmpty;
+        if (!completer.isCompleted) completer.complete(online);
+      }).catchError((_) {
+        if (!completer.isCompleted) completer.complete(false);
+      }),
+    );
+
+    final online = await completer.future;
+    _connectivityTimer?.cancel();
+    _connectivityTimer = null;
+    isOfflineNotifier.value = !online;
+    return online;
+  }
+
+  List<Playlist> _decodePlaylistList(dynamic raw) {
+    if (raw is! List) return [];
+    return raw
+        .whereType<Map>()
+        .map((m) => Playlist.fromJson(Map<String, dynamic>.from(m)))
+        .where((p) => p.id.isNotEmpty)
+        .toList();
+  }
+
+  Future<void> _restoreCachedCatalog(SharedPreferences prefs) async {
+    try {
+      final raw = prefs.getString(_prefCachedCatalogKey);
+      if (raw == null || raw.isEmpty) return;
+      final data = jsonDecode(raw) as Map<String, dynamic>?;
+      if (data == null) return;
+
+      final bPls = _decodePlaylistList(data['bollywoodPlaylists']);
+      final hPls = _decodePlaylistList(data['hollywoodPlaylists']);
+      final benPls = _decodePlaylistList(data['bengaliPlaylists']);
+      final spPls = _decodePlaylistList(data['spotifyPlaylists']);
+      final ytPls = _decodePlaylistList(data['youtubePlaylists']);
+      final jsPls = _decodePlaylistList(data['jiosaavnPlaylists']);
+      final trending = (data['onlineTrending'] as List?)
+              ?.whereType<Map>()
+              .map((m) => Song.fromJson(Map<String, dynamic>.from(m)))
+              .where((s) => s.id.isNotEmpty)
+              .toList() ??
+          [];
+
+      if (bPls.isNotEmpty) _bollywoodPlaylists = bPls;
+      if (hPls.isNotEmpty) _hollywoodPlaylists = hPls;
+      if (benPls.isNotEmpty) _bengaliPlaylists = benPls;
+      if (spPls.isNotEmpty) _spotifyPlaylists = spPls;
+      if (ytPls.isNotEmpty) _youtubePlaylists = ytPls;
+      if (jsPls.isNotEmpty) _jiosaavnPlaylists = jsPls;
+      if (trending.isNotEmpty) _onlineTrending = trending;
+      notifyListeners();
+    } catch (e) {
+      debugPrint('Error restoring cached catalog: $e');
+    }
+  }
+
+  Future<void> _persistCachedCatalog() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final payload = {
+        'bollywoodPlaylists': _bollywoodPlaylists.map((p) => p.toJson()).toList(),
+        'hollywoodPlaylists': _hollywoodPlaylists.map((p) => p.toJson()).toList(),
+        'bengaliPlaylists': _bengaliPlaylists.map((p) => p.toJson()).toList(),
+        'spotifyPlaylists': _spotifyPlaylists.map((p) => p.toJson()).toList(),
+        'youtubePlaylists': _youtubePlaylists.map((p) => p.toJson()).toList(),
+        'jiosaavnPlaylists': _jiosaavnPlaylists.map((p) => p.toJson()).toList(),
+        'onlineTrending': _onlineTrending.take(40).map((s) => s.toJson()).toList(),
+      };
+      await prefs.setString(_prefCachedCatalogKey, jsonEncode(payload));
+    } catch (e) {
+      debugPrint('Error persisting cached catalog: $e');
+    }
+  }
+
   List<Song> _decodeSongList(String? raw) {
     if (raw == null || raw.isEmpty) return [];
     try {
@@ -204,6 +305,7 @@ class MusicPlayerState extends ChangeNotifier {
     Song? restoredSong;
     try {
       final prefs = await SharedPreferences.getInstance();
+      await _restoreCachedCatalog(prefs);
       if (_userPlayEpoch > 0) return;
 
       // Restore liked IDs
@@ -285,16 +387,23 @@ class MusicPlayerState extends ChangeNotifier {
         ThemeColorService().updateForSong(_currentSong);
         notifyListeners();
 
-        // Silently pre-resolve YouTube video/audio streams so restored track plays immediately on tap
-        final ytId = YouTubeService.extractVideoId(restoredSong);
-        if (ytId != null) {
-          YouTubeService.resolveStreamUrls(ytId).then((pair) {
-            if (pair != null && _currentSong?.id == restoredSong?.id && _userPlayEpoch == 0) {
-              _resolvedAudioUrl = pair.audioUrl;
-              _currentYoutubeVideoUrl = pair.videoUrl;
-              notifyListeners();
-            }
-          });
+        // Silently pre-resolve YouTube video/audio streams only when online & not already saved locally
+        final localAudio = DownloadService().getLocalAudioPath(restoredSong.id);
+        final localVideo = DownloadService().getLocalVideoPath(restoredSong.id);
+        if (localVideo != null) {
+          _currentYoutubeVideoUrl = 'file://$localVideo';
+          notifyListeners();
+        } else if (localAudio == null && !isOffline) {
+          final ytId = YouTubeService.extractVideoId(restoredSong);
+          if (ytId != null) {
+            YouTubeService.resolveStreamUrls(ytId).then((pair) {
+              if (pair != null && _currentSong?.id == restoredSong?.id && _userPlayEpoch == 0) {
+                _resolvedAudioUrl = pair.audioUrl;
+                _currentYoutubeVideoUrl = pair.videoUrl;
+                notifyListeners();
+              }
+            });
+          }
         }
         return;
       }
@@ -695,6 +804,7 @@ class MusicPlayerState extends ChangeNotifier {
         }
       }
       if (combined.isNotEmpty) {
+        isOfflineNotifier.value = false;
         _onlineTrending = combined;
         final cur = _currentSong;
         if (cur != null && !_isPlaylistQueue) {
@@ -707,6 +817,9 @@ class MusicPlayerState extends ChangeNotifier {
             }
           }
         }
+        unawaited(_persistCachedCatalog());
+      } else {
+        unawaited(checkConnectivity());
       }
     } catch (e) {
       debugPrint('Error loading online catalog: $e');
@@ -772,6 +885,33 @@ class MusicPlayerState extends ChangeNotifier {
         ..._customPlaylists,
         ...MockMusicRepository.playlists,
       ]);
+
+  /// All distinct songs known locally across downloads, history, queue, cached playlists & mock repo.
+  List<Song> get allKnownSongs {
+    final map = <String, Song>{};
+    void addAll(Iterable<Song> items) {
+      for (final s in items) {
+        map.putIfAbsent(s.id, () => s);
+      }
+    }
+
+    addAll(DownloadService().downloadedSongs);
+    addAll(_history);
+    addAll(_queue);
+    addAll(_onlineTrending);
+    for (final pl in endlessPlaylists) {
+      addAll(pl.songs);
+    }
+    for (final pl in _customPlaylists) {
+      addAll(pl.songs);
+    }
+    addAll(MockMusicRepository.allSongs);
+    return List.unmodifiable(map.values);
+  }
+
+  /// All liked songs resolved across downloaded, cached, history, and mock catalogs.
+  List<Song> get likedSongs =>
+      List.unmodifiable(allKnownSongs.where((s) => isSongLiked(s.id)));
 
   // Playlist Management
   Playlist createPlaylist(String title, {String? description, Song? initialSong}) {
@@ -1009,65 +1149,138 @@ class MusicPlayerState extends ChangeNotifier {
     _lastPersistedPosition = 0;
     _durationSeconds = song.durationSeconds;
     _currentYoutubeVideoUrl = null;
+    playbackErrorNotifier.value = null;
     _isPlaying = true;
     ThemeColorService().updateForSong(song);
     notifyListeners();
     unawaited(_persistPlaybackState());
 
+    await _startResolvedPlayback(song, seqId: seqId);
+  }
+
+  /// Resolves local offline file first, then remote YouTube/HTTP stream, and starts playback.
+  Future<void> _startResolvedPlayback(
+    Song song, {
+    required int seqId,
+    Duration? resumePosition,
+  }) async {
     try {
       await _audioPlayer.stop();
-      if (seqId != _playSequenceId) return;
+      if (seqId != _playSequenceId || _currentSong?.id != song.id) return;
 
-      String? resolvedAudioUrl = song.audioUrl;
+      // 1. Offline-first check: play downloaded local file with zero network access
+      final localAudio = DownloadService().getLocalAudioPath(song.id);
+      if (localAudio != null) {
+        final localVideo = DownloadService().getLocalVideoPath(song.id);
+        if (localVideo != null) {
+          _currentYoutubeVideoUrl = 'file://$localVideo';
+          notifyListeners();
+        }
+        _resolvedAudioUrl = localAudio;
+        await _audioPlayer.play(DeviceFileSource(localAudio), position: resumePosition);
+        if (seqId != _playSequenceId) return;
+        _hasLoadedCurrentTrackInPlayer = true;
+        _applyDspWithDelay();
+        return;
+      }
 
-      // Resolve real YouTube audio & video streams if this is a YouTube track
+      // 2. Direct local path / file URI on Song itself
+      final rawUrl = song.audioUrl?.trim() ?? '';
+      if (rawUrl.isNotEmpty && !rawUrl.startsWith('http://') && !rawUrl.startsWith('https://') && !rawUrl.startsWith('yt://')) {
+        final cleanPath = rawUrl.startsWith('file://') ? rawUrl.substring(7) : rawUrl;
+        if (File(cleanPath).existsSync()) {
+          _resolvedAudioUrl = cleanPath;
+          await _audioPlayer.play(DeviceFileSource(cleanPath), position: resumePosition);
+          if (seqId != _playSequenceId) return;
+          _hasLoadedCurrentTrackInPlayer = true;
+          _applyDspWithDelay();
+          return;
+        }
+      }
+
+      // 3. Verify connectivity before attempting remote streaming
+      if (isOfflineNotifier.value) {
+        final backOnline = await checkConnectivity();
+        if (seqId != _playSequenceId || _currentSong?.id != song.id) return;
+        if (!backOnline) {
+          _isPlaying = false;
+          _hasLoadedCurrentTrackInPlayer = false;
+          playbackErrorNotifier.value =
+              'Offline: "${song.title}" is not downloaded. Open Offline Vault to play saved tracks.';
+          notifyListeners();
+          return;
+        }
+      }
+
+      String? resolvedAudioUrl = rawUrl;
       final ytVideoId = YouTubeService.extractVideoId(song);
       if (ytVideoId != null) {
         final pair = await YouTubeService.resolveStreamUrls(ytVideoId);
-        // Guard against user switching songs while stream resolves
         if (seqId != _playSequenceId || _currentSong?.id != song.id) return;
         if (pair != null) {
           resolvedAudioUrl = pair.audioUrl;
           _currentYoutubeVideoUrl = pair.videoUrl;
+          isOfflineNotifier.value = false;
           notifyListeners();
         }
       }
 
       _resolvedAudioUrl = resolvedAudioUrl;
-      if (resolvedAudioUrl != null && resolvedAudioUrl.isNotEmpty && !resolvedAudioUrl.startsWith('yt://')) {
-        await _audioPlayer.play(UrlSource(resolvedAudioUrl));
+      if (resolvedAudioUrl.isNotEmpty && !resolvedAudioUrl.startsWith('yt://')) {
+        await _audioPlayer.play(UrlSource(resolvedAudioUrl), position: resumePosition);
         if (seqId != _playSequenceId) return;
         _hasLoadedCurrentTrackInPlayer = true;
         _prewarmNextYoutubeTrack(song);
-        // Apply native DSP Equalizer & Audio Effects to the active playback session
-        Future.delayed(const Duration(milliseconds: 250), () {
-          AudioDspService.attachToPlayerAndApply(
-            bandGains: _bandGains,
-            bassBoost: _bassBoost,
-            virtualizer: _virtualizer,
-          );
-        });
-        Future.delayed(const Duration(milliseconds: 650), () {
-          AudioDspService.attachToPlayerAndApply(
-            bandGains: _bandGains,
-            bassBoost: _bassBoost,
-            virtualizer: _virtualizer,
-          );
-        });
+        _applyDspWithDelay();
+      } else {
+        await checkConnectivity();
+        _isPlaying = false;
+        _hasLoadedCurrentTrackInPlayer = false;
+        playbackErrorNotifier.value = isOfflineNotifier.value
+            ? 'You are offline and "${song.title}" is not downloaded.'
+            : 'Unable to load stream for "${song.title}".';
+        notifyListeners();
       }
     } catch (e) {
       debugPrint('Error playing audio: $e');
+      if (e is SocketException || e is TimeoutException) {
+        isOfflineNotifier.value = true;
+      } else {
+        unawaited(checkConnectivity());
+      }
       _isPlaying = false;
+      _hasLoadedCurrentTrackInPlayer = false;
+      playbackErrorNotifier.value = isOfflineNotifier.value
+          ? 'Offline: "${song.title}" requires a download or internet connection.'
+          : 'Playback error for "${song.title}".';
       notifyListeners();
     }
   }
 
+  void _applyDspWithDelay() {
+    Future.delayed(const Duration(milliseconds: 250), () {
+      AudioDspService.attachToPlayerAndApply(
+        bandGains: _bandGains,
+        bassBoost: _bassBoost,
+        virtualizer: _virtualizer,
+      );
+    });
+    Future.delayed(const Duration(milliseconds: 650), () {
+      AudioDspService.attachToPlayerAndApply(
+        bandGains: _bandGains,
+        bassBoost: _bassBoost,
+        virtualizer: _virtualizer,
+      );
+    });
+  }
+
   void _prewarmNextYoutubeTrack(Song current) {
-    if (_queue.isEmpty) return;
+    if (_queue.isEmpty || isOfflineNotifier.value) return;
     final idx = _queue.indexWhere((s) => s.id == current.id);
     final nextIdx = idx != -1 ? idx + 1 : 0;
     if (nextIdx < _queue.length) {
       final nextSong = _queue[nextIdx];
+      if (DownloadService().isDownloaded(nextSong.id)) return;
       final nextYtId = YouTubeService.extractVideoId(nextSong);
       if (nextYtId != null) {
         YouTubeService.prewarmStream(nextYtId);
@@ -1094,38 +1307,12 @@ class MusicPlayerState extends ChangeNotifier {
 
       // If track was restored from storage (not yet loaded in AudioPlayer), resolve & play at saved position
       if (!_hasLoadedCurrentTrackInPlayer) {
+        final seqId = ++_playSequenceId;
+        playbackErrorNotifier.value = null;
         _isPlaying = true;
         notifyListeners();
-
-        String? playUrl = _resolvedAudioUrl ?? song.audioUrl;
-        final ytId = YouTubeService.extractVideoId(song);
-        if (ytId != null && (playUrl == null || playUrl.startsWith('yt://'))) {
-          final pair = await YouTubeService.resolveStreamUrls(ytId);
-          if (_currentSong?.id != song.id) return;
-          if (pair != null) {
-            playUrl = pair.audioUrl;
-            _resolvedAudioUrl = pair.audioUrl;
-            _currentYoutubeVideoUrl = pair.videoUrl;
-          }
-        }
-
-        if (playUrl != null && playUrl.isNotEmpty && !playUrl.startsWith('yt://')) {
-          final resumePos = _positionSeconds > 0 ? Duration(seconds: _positionSeconds) : null;
-          await _audioPlayer.play(UrlSource(playUrl), position: resumePos);
-          _hasLoadedCurrentTrackInPlayer = true;
-          _prewarmNextYoutubeTrack(song);
-          Future.delayed(const Duration(milliseconds: 250), () {
-            AudioDspService.attachToPlayerAndApply(
-              bandGains: _bandGains,
-              bassBoost: _bassBoost,
-              virtualizer: _virtualizer,
-            );
-          });
-          notifyListeners();
-        } else {
-          _isPlaying = false;
-          notifyListeners();
-        }
+        final resumePos = _positionSeconds > 0 ? Duration(seconds: _positionSeconds) : null;
+        await _startResolvedPlayback(song, seqId: seqId, resumePosition: resumePos);
         return;
       }
 
@@ -1133,6 +1320,8 @@ class MusicPlayerState extends ChangeNotifier {
       if (playUrl != null && playUrl.isNotEmpty && !playUrl.startsWith('yt://')) {
         if (_positionSeconds > 0) {
           await _audioPlayer.resume();
+        } else if (File(playUrl).existsSync()) {
+          await _audioPlayer.play(DeviceFileSource(playUrl));
         } else {
           await _audioPlayer.play(UrlSource(playUrl));
         }
@@ -1148,28 +1337,48 @@ class MusicPlayerState extends ChangeNotifier {
     if (_queue.isEmpty || _currentSong == null) return;
     final current = _currentSong!;
     final currentIndex = _queue.indexWhere((s) => s.id == current.id);
+    final offline = isOfflineNotifier.value;
 
     if (_isPlaylistQueue) {
-      final nextIndex = currentIndex != -1 ? currentIndex + 1 : 0;
-      if (nextIndex < _queue.length) {
-        playSong(_queue[nextIndex], preserveQueueOrder: true);
-        return;
-      }
-      if (_repeatMode == BitifyRepeatMode.all) {
-        playSong(_queue.first, preserveQueueOrder: true);
-        return;
+      int step = 1;
+      while (step <= _queue.length) {
+        final candidateIdx = (currentIndex == -1 ? 0 : currentIndex) + step;
+        if (candidateIdx >= _queue.length) {
+          if (_repeatMode == BitifyRepeatMode.all) {
+            final wrappedIdx = candidateIdx % _queue.length;
+            final wrappedSong = _queue[wrappedIdx];
+            if (!offline || DownloadService().isDownloaded(wrappedSong.id)) {
+              playSong(wrappedSong, preserveQueueOrder: true);
+              return;
+            }
+            step++;
+            continue;
+          }
+          break;
+        }
+        final candidate = _queue[candidateIdx];
+        if (!offline || DownloadService().isDownloaded(candidate.id)) {
+          playSong(candidate, preserveQueueOrder: true);
+          return;
+        }
+        step++;
       }
       _isPlaying = false;
       _audioPlayer.stop();
+      if (offline) {
+        playbackErrorNotifier.value = 'End of offline downloaded tracks in this queue.';
+      }
       notifyListeners();
       return;
     }
 
-    // Algorithmic queue mode: look ahead in _queue for next matching song
+    // Algorithmic queue mode: look ahead in _queue for next matching song (or offline downloaded track)
     int nextIndex = currentIndex != -1 ? currentIndex + 1 : 0;
     while (nextIndex < _queue.length) {
       final candidate = _queue[nextIndex];
-      if (candidate.id != current.id &&
+      final matchesOffline = !offline || DownloadService().isDownloaded(candidate.id);
+      if (matchesOffline &&
+          candidate.id != current.id &&
           SpotifyAlgorithmService.isSameLanguage(candidate, current) &&
           SpotifyAlgorithmService.isSameGenreCluster(candidate, current)) {
         playSong(candidate, preserveQueueOrder: true);
@@ -1178,10 +1387,21 @@ class MusicPlayerState extends ChangeNotifier {
       nextIndex++;
     }
 
+    if (offline) {
+      final downloaded = DownloadService().downloadedSongs;
+      final alt = downloaded.where((s) => s.id != current.id).toList();
+      if (alt.isNotEmpty) {
+        playSong(alt.first, preserveQueueOrder: true);
+        return;
+      }
+    }
+
     if (_repeatMode == BitifyRepeatMode.all) {
       final firstMatching = _queue.firstWhere(
-        (s) => SpotifyAlgorithmService.isSameLanguage(s, current) &&
-               SpotifyAlgorithmService.isSameGenreCluster(s, current),
+        (s) =>
+            (!offline || DownloadService().isDownloaded(s.id)) &&
+            SpotifyAlgorithmService.isSameLanguage(s, current) &&
+            SpotifyAlgorithmService.isSameGenreCluster(s, current),
         orElse: () => _queue.first,
       );
       playSong(firstMatching, preserveQueueOrder: true);
@@ -1213,12 +1433,17 @@ class MusicPlayerState extends ChangeNotifier {
     }
     final current = _currentSong!;
     final currentIndex = _queue.indexWhere((s) => s.id == current.id);
+    final offline = isOfflineNotifier.value;
 
     if (_isPlaylistQueue) {
-      final prevIndex = (currentIndex != -1 ? currentIndex : _queue.length) - 1;
-      if (prevIndex >= 0) {
-        playSong(_queue[prevIndex], preserveQueueOrder: true);
-        return;
+      int prevIndex = (currentIndex != -1 ? currentIndex : _queue.length) - 1;
+      while (prevIndex >= 0) {
+        final candidate = _queue[prevIndex];
+        if (!offline || DownloadService().isDownloaded(candidate.id)) {
+          playSong(candidate, preserveQueueOrder: true);
+          return;
+        }
+        prevIndex--;
       }
       seekTo(0);
       return;
@@ -1227,7 +1452,9 @@ class MusicPlayerState extends ChangeNotifier {
     int prevIndex = (currentIndex != -1 ? currentIndex : _queue.length) - 1;
     while (prevIndex >= 0) {
       final candidate = _queue[prevIndex];
-      if (candidate.id != current.id &&
+      final matchesOffline = !offline || DownloadService().isDownloaded(candidate.id);
+      if (matchesOffline &&
+          candidate.id != current.id &&
           SpotifyAlgorithmService.isSameLanguage(candidate, current) &&
           SpotifyAlgorithmService.isSameGenreCluster(candidate, current)) {
         playSong(candidate, preserveQueueOrder: true);
@@ -1463,6 +1690,9 @@ class MusicPlayerState extends ChangeNotifier {
     _completeSub?.cancel();
     _audioPlayer.dispose();
     positionNotifier.dispose();
+    isOfflineNotifier.dispose();
+    playbackErrorNotifier.dispose();
+    _connectivityTimer?.cancel();
     _sleepTimer?.cancel();
     super.dispose();
   }

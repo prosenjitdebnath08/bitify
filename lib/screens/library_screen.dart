@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import '../data/mock_music_repository.dart';
 import '../models/music_models.dart';
 import '../services/download_service.dart';
 import '../services/theme_color_service.dart';
@@ -12,8 +11,13 @@ import 'playlist_detail_screen.dart';
 
 class LibraryScreen extends StatefulWidget {
   final MusicPlayerState state;
+  final ValueNotifier<int>? initialTabNotifier;
 
-  const LibraryScreen({super.key, required this.state});
+  const LibraryScreen({
+    super.key,
+    required this.state,
+    this.initialTabNotifier,
+  });
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -25,8 +29,20 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 4, vsync: this);
+    _tabController = TabController(
+      length: 4,
+      initialIndex: (widget.initialTabNotifier?.value ?? 0).clamp(0, 3),
+      vsync: this,
+    );
+    widget.initialTabNotifier?.addListener(_onExternalTabRequest);
     DownloadService().addListener(_onDownloadChanged);
+  }
+
+  void _onExternalTabRequest() {
+    final target = widget.initialTabNotifier?.value;
+    if (target != null && target >= 0 && target < 4 && _tabController.index != target) {
+      _tabController.animateTo(target);
+    }
   }
 
   void _onDownloadChanged() {
@@ -35,6 +51,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
 
   @override
   void dispose() {
+    widget.initialTabNotifier?.removeListener(_onExternalTabRequest);
     DownloadService().removeListener(_onDownloadChanged);
     _tabController.dispose();
     super.dispose();
@@ -46,8 +63,8 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
       animation: Listenable.merge([widget.state, ThemeColorService(), DownloadService()]),
       builder: (context, _) {
         final p = ThemeColorService().palette;
-        final allSongs = MockMusicRepository.allSongs;
-        final likedSongs = allSongs.where((s) => widget.state.isSongLiked(s.id)).toList();
+        final allSongs = widget.state.allKnownSongs;
+        final likedSongs = widget.state.likedSongs;
         final playlists = widget.state.allPlaylists;
 
         return Scaffold(
@@ -281,8 +298,10 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
         final ds = DownloadService();
         final downloading = ds.downloading;
         final downloaded = ds.downloaded;
+        final failed = ds.failed;
         final total = downloaded.length + downloading.length;
         final downloadedSongs = downloaded.map((e) => e.song).toList();
+        final savedMb = (ds.totalStorageBytes / (1024 * 1024)).toStringAsFixed(1);
 
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 150),
@@ -295,12 +314,33 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Offline Audio Vault',
-                        style: TextStyle(
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
-                            fontSize: 15),
+                      Row(
+                        children: [
+                          Text(
+                            'Offline Audio Vault',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                                color: p.textPrimary,
+                                fontSize: 15),
+                          ),
+                          const SizedBox(width: 8),
+                          if (downloaded.isNotEmpty)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF10B981).withOpacity(0.18),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: const Text(
+                                'OFFLINE READY',
+                                style: TextStyle(
+                                  color: Color(0xFF10B981),
+                                  fontSize: 9,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       Row(
                         children: [
@@ -343,16 +383,80 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
                     borderRadius: BorderRadius.circular(4),
                   ),
                   const SizedBox(height: 8),
-                  Text(
-                    total == 0
-                        ? 'No downloads yet — tap download icon on any song'
-                        : '${downloaded.length} Track${downloaded.length == 1 ? '' : 's'} stored in 256kbps Master Audio',
-                    style: TextStyle(color: p.textSecondary, fontSize: 11),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Text(
+                          total == 0
+                              ? 'No downloads yet — tap download on any song to play offline'
+                              : '${downloaded.length} Track${downloaded.length == 1 ? '' : 's'} • $savedMb MB stored locally',
+                          style: TextStyle(color: p.textSecondary, fontSize: 11),
+                        ),
+                      ),
+                      if (downloadedSongs.isNotEmpty)
+                        GestureDetector(
+                          onTap: () => widget.state.playSong(
+                            downloadedSongs.first,
+                            newQueue: downloadedSongs,
+                          ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: p.primary,
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.play_arrow_rounded, color: Colors.white, size: 14),
+                                SizedBox(width: 3),
+                                Text(
+                                  'Play All',
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                    ],
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 16),
+
+            // Failed downloads with 1-tap retry
+            if (failed.isNotEmpty) ...[
+              Text(
+                'Failed Downloads',
+                style: TextStyle(
+                    fontSize: 15, fontWeight: FontWeight.w700, color: Colors.redAccent),
+              ),
+              const SizedBox(height: 8),
+              ...failed.map((e) {
+                return ListTile(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                  title: Text(e.song.title, style: TextStyle(color: p.textPrimary, fontWeight: FontWeight.w600)),
+                  subtitle: Text(
+                    e.errorMessage ?? 'Tap retry when connected',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(color: p.textSecondary, fontSize: 11),
+                  ),
+                  trailing: IconButton(
+                    icon: Icon(Icons.refresh_rounded, color: p.primary),
+                    tooltip: 'Retry Download',
+                    onPressed: () => ds.retryDownload(e.song),
+                  ),
+                );
+              }),
+              const SizedBox(height: 12),
+            ],
 
             // Active downloads
             if (downloading.isNotEmpty) ...[
@@ -431,47 +535,35 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
     );
   }
 
-  Widget _buildHistoryTab(List<Song> songs, SongColorPalette p) {
-    return ListView(
+  Widget _buildHistoryTab(List<Song> fallbackSongs, SongColorPalette p) {
+    final historySongs = widget.state.history.isNotEmpty
+        ? widget.state.history
+        : fallbackSongs.take(6).toList();
+
+    return ListView.builder(
       padding: const EdgeInsets.only(top: 8, bottom: 150),
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Text(
-            'Today',
-            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.primary),
-          ),
-        ),
-        ...songs.take(3).map((s) {
-          final isCurrent = s.id == widget.state.currentSong?.id;
-          return SongTile(
-            song: s,
-            isCurrent: isCurrent,
-            isPlaying: widget.state.isPlaying && isCurrent,
-            isLiked: widget.state.isSongLiked(s.id),
-            onTap: () => widget.state.playSong(s),
-            onLikeTap: () => widget.state.toggleLike(s.id),
+      itemCount: historySongs.length + 1,
+      itemBuilder: (context, index) {
+        if (index == 0) {
+          return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Text(
+              widget.state.history.isNotEmpty ? 'Recently Played' : 'Suggested History',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.primary),
+            ),
           );
-        }),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-          child: Text(
-            'Yesterday',
-            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: p.textSecondary),
-          ),
-        ),
-        ...songs.skip(3).take(3).map((s) {
-          final isCurrent = s.id == widget.state.currentSong?.id;
-          return SongTile(
-            song: s,
-            isCurrent: isCurrent,
-            isPlaying: widget.state.isPlaying && isCurrent,
-            isLiked: widget.state.isSongLiked(s.id),
-            onTap: () => widget.state.playSong(s),
-            onLikeTap: () => widget.state.toggleLike(s.id),
-          );
-        }),
-      ],
+        }
+        final s = historySongs[index - 1];
+        final isCurrent = s.id == widget.state.currentSong?.id;
+        return SongTile(
+          song: s,
+          isCurrent: isCurrent,
+          isPlaying: widget.state.isPlaying && isCurrent,
+          isLiked: widget.state.isSongLiked(s.id),
+          onTap: () => widget.state.playSong(s, newQueue: historySongs),
+          onLikeTap: () => widget.state.toggleLike(s.id),
+        );
+      },
     );
   }
 

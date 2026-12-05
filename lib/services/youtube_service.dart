@@ -17,6 +17,22 @@ class YoutubeStreamPair {
   });
 }
 
+class YoutubeDirectStreamInfo {
+  final String audioUrl;
+  final String audioMime;
+  final String? videoUrl;
+  final String? compactVideoUrl;
+  final String userAgent;
+
+  const YoutubeDirectStreamInfo({
+    required this.audioUrl,
+    required this.audioMime,
+    this.videoUrl,
+    this.compactVideoUrl,
+    required this.userAgent,
+  });
+}
+
 /// Service for fetching real YouTube videos, playlists, and playable streams
 /// directly via YouTube's InnerTube API (www.youtube.com, not YouTube Music),
 /// with a local loopback Range-proxy so Android MediaPlayer & VideoPlayer
@@ -469,17 +485,16 @@ class YouTubeService {
     return future;
   }
 
-  static Future<YoutubeStreamPair?> _resolveStreamUrlsInternal(String videoId) async {
-    if (videoId.isEmpty) return null;
-    if (_streamCache.containsKey(videoId)) {
-      return _streamCache[videoId];
-    }
+  /// Resolve direct remote YouTube audio & video URLs + User-Agent for offline downloads or proxy.
+  static Future<YoutubeDirectStreamInfo?> resolveDirectStreamInfo(String videoId) async {
+    final cleanId = videoId.trim();
+    if (cleanId.isEmpty) return null;
 
     try {
       final visitorData = await _getVisitorData();
       String usedUa = _visionOsUa;
       var data = await _fetchPlayerData(
-        videoId: videoId,
+        videoId: cleanId,
         visitorData: visitorData,
         useVisionOs: true,
       );
@@ -488,7 +503,7 @@ class YouTubeService {
       if (streamingData == null) {
         usedUa = _androidVrUa;
         data = await _fetchPlayerData(
-          videoId: videoId,
+          videoId: cleanId,
           visitorData: visitorData,
           useVisionOs: false,
         );
@@ -517,36 +532,148 @@ class YouTubeService {
         }
       }
 
-      // Pick H.264 (avc1) video/mp4 <= 720p for broad Android hardware decode compatibility
+      // Pick H.264 (avc1) video/mp4 <= 720p for streaming & <= 480p compact for offline storage
       String? bestVideoUrl;
-      int bestVideoHeight = -1;
+      int bestVideoScore = -1;
+      String? compactVideoUrl;
+      int bestCompactScore = -1;
       for (final f in adaptive) {
         final mime = (f['mimeType']?.toString() ?? '').toLowerCase();
         final url = f['url']?.toString();
         final height = int.tryParse(f['height']?.toString() ?? '0') ?? 0;
         if (url != null && url.isNotEmpty && mime.startsWith('video/mp4') && height <= 720) {
           final isAvc1 = mime.contains('avc1') ? 1000 : 0;
-          if (height + isAvc1 > bestVideoHeight) {
-            bestVideoHeight = height + isAvc1;
+          if (height + isAvc1 > bestVideoScore) {
+            bestVideoScore = height + isAvc1;
             bestVideoUrl = url;
+          }
+          if (height <= 480 && (height + isAvc1 > bestCompactScore)) {
+            bestCompactScore = height + isAvc1;
+            compactVideoUrl = url;
           }
         }
       }
 
       if (bestAudioUrl != null && bestAudioUrl.isNotEmpty) {
-        final proxiedAudio = await _registerProxyUrl(bestAudioUrl, audioMime, usedUa);
-        final proxiedVideo = (bestVideoUrl != null && bestVideoUrl.isNotEmpty)
-            ? await _registerProxyUrl(bestVideoUrl, 'video/mp4', usedUa)
-            : null;
-
-        final pair = YoutubeStreamPair(
-          audioUrl: proxiedAudio,
-          videoUrl: proxiedVideo,
+        return YoutubeDirectStreamInfo(
+          audioUrl: bestAudioUrl,
+          audioMime: audioMime,
+          videoUrl: bestVideoUrl,
+          compactVideoUrl: compactVideoUrl ?? bestVideoUrl,
           userAgent: usedUa,
         );
-        _streamCache[videoId] = pair;
-        return pair;
       }
+    } catch (e) {
+      debugPrint('YouTubeService.resolveDirectStreamInfo error ($cleanId): $e');
+    }
+    return null;
+  }
+
+  /// Download a YouTube `googlevideo.com` URL to [destFile] in bounded 512 KB Range chunks.
+  static Future<bool> downloadChunkedStreamToFile(
+    String remoteUrl,
+    String userAgent,
+    File destFile, {
+    void Function(int received, int? total)? onProgress,
+  }) async {
+    const int chunkSize = 512 * 1024;
+    final tempFile = File('${destFile.path}.part');
+    final client = http.Client();
+    IOSink? sink;
+
+    try {
+      await destFile.parent.create(recursive: true);
+      if (await tempFile.exists()) {
+        await tempFile.delete();
+      }
+      sink = tempFile.openWrite();
+
+      int offset = 0;
+      int? totalSize;
+
+      while (true) {
+        final int upperBound = (totalSize != null && (offset + chunkSize - 1) >= totalSize)
+            ? totalSize - 1
+            : offset + chunkSize - 1;
+        if (upperBound < offset) break;
+
+        final req = http.Request('GET', Uri.parse(remoteUrl));
+        req.headers['User-Agent'] = userAgent;
+        req.headers['Range'] = 'bytes=$offset-$upperBound';
+
+        final res = await client.send(req).timeout(const Duration(seconds: 15));
+        if (res.statusCode >= 400) {
+          throw HttpException('YouTube chunk download HTTP ${res.statusCode}');
+        }
+
+        final cr = res.headers['content-range'];
+        if (cr != null && cr.contains('/')) {
+          final totalStr = cr.split('/').last.trim();
+          totalSize ??= int.tryParse(totalStr);
+        }
+
+        int bytesInChunk = 0;
+        await for (final chunk in res.stream) {
+          sink.add(chunk);
+          bytesInChunk += chunk.length;
+          offset += chunk.length;
+          onProgress?.call(offset, totalSize);
+        }
+
+        if (bytesInChunk == 0) break;
+        if (totalSize != null && offset >= totalSize) break;
+      }
+
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
+      if (offset <= 1024) {
+        if (await tempFile.exists()) await tempFile.delete();
+        return false;
+      }
+
+      if (await destFile.exists()) {
+        await destFile.delete();
+      }
+      await tempFile.rename(destFile.path);
+      return true;
+    } catch (e) {
+      debugPrint('YouTubeService.downloadChunkedStreamToFile error: $e');
+      try {
+        await sink?.close();
+      } catch (_) {}
+      try {
+        if (await tempFile.exists()) await tempFile.delete();
+      } catch (_) {}
+      return false;
+    } finally {
+      client.close();
+    }
+  }
+
+  static Future<YoutubeStreamPair?> _resolveStreamUrlsInternal(String videoId) async {
+    if (videoId.isEmpty) return null;
+    if (_streamCache.containsKey(videoId)) {
+      return _streamCache[videoId];
+    }
+
+    try {
+      final info = await resolveDirectStreamInfo(videoId);
+      if (info == null) return null;
+
+      final proxiedAudio = await _registerProxyUrl(info.audioUrl, info.audioMime, info.userAgent);
+      final proxiedVideo = (info.videoUrl != null && info.videoUrl!.isNotEmpty)
+          ? await _registerProxyUrl(info.videoUrl!, 'video/mp4', info.userAgent)
+          : null;
+
+      final pair = YoutubeStreamPair(
+        audioUrl: proxiedAudio,
+        videoUrl: proxiedVideo,
+        userAgent: info.userAgent,
+      );
+      _streamCache[videoId] = pair;
+      return pair;
     } catch (e) {
       debugPrint('YouTubeService.resolveStreamUrls error ($videoId): $e');
     }

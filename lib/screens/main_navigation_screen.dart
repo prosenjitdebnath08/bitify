@@ -21,17 +21,60 @@ class MainNavigationScreen extends StatefulWidget {
 class _MainNavigationScreenState extends State<MainNavigationScreen> {
   int _currentIndex = 0;
   late final List<Widget> _pages;
+  final ValueNotifier<int> _libraryTabNotifier = ValueNotifier<int>(0);
 
   @override
   void initState() {
     super.initState();
     _pages = [
-      HomeScreen(state: widget.state),
+      HomeScreen(
+        state: widget.state,
+        onOpenOfflineVault: () {
+          _libraryTabNotifier.value = 2;
+          setState(() => _currentIndex = 3);
+        },
+      ),
       ExploreScreen(state: widget.state),
       SearchScreen(state: widget.state),
-      LibraryScreen(state: widget.state),
+      LibraryScreen(state: widget.state, initialTabNotifier: _libraryTabNotifier),
       SettingsScreen(state: widget.state),
     ];
+    widget.state.playbackErrorNotifier.addListener(_onPlaybackError);
+  }
+
+  void _onPlaybackError() {
+    final msg = widget.state.playbackErrorNotifier.value;
+    if (!mounted || msg == null || msg.isEmpty) return;
+    widget.state.playbackErrorNotifier.value = null;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(msg),
+        duration: const Duration(seconds: 3),
+        action: SnackBarAction(
+          label: 'Offline Vault',
+          onPressed: () {
+            _libraryTabNotifier.value = 2;
+            setState(() => _currentIndex = 3);
+          },
+        ),
+      ),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant MainNavigationScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.state != widget.state) {
+      oldWidget.state.playbackErrorNotifier.removeListener(_onPlaybackError);
+      widget.state.playbackErrorNotifier.addListener(_onPlaybackError);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.state.playbackErrorNotifier.removeListener(_onPlaybackError);
+    _libraryTabNotifier.dispose();
+    super.dispose();
   }
 
   @override

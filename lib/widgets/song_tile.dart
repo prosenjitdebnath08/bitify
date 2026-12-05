@@ -144,7 +144,7 @@ class SongTile extends StatelessWidget {
                                     size: 11, color: p.primary),
                                 const SizedBox(width: 2),
                                 Text(
-                                  '256k',
+                                  'OFFLINE',
                                   style: TextStyle(
                                     fontSize: 9,
                                     fontWeight: FontWeight.w700,
@@ -322,16 +322,26 @@ class SongTile extends StatelessWidget {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             Text(
-                              'Downloading in 256kbps… ${(prog * 100).toInt()}%',
+                              'Downloading… ${(prog * 100).toInt()}%',
                               style: const TextStyle(
                                   color: AppTheme.secondary,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600),
                             ),
-                            Text(
-                              '${((prog * 6.8)).toStringAsFixed(1)} MB / 6.8 MB',
-                              style: const TextStyle(
-                                  color: AppTheme.textMuted, fontSize: 10),
+                            Builder(
+                              builder: (_) {
+                                final entry = ds.entryFor(song.id);
+                                final recMb = ((entry?.receivedBytes ?? 0) / (1024 * 1024)).toStringAsFixed(1);
+                                final totBytes = entry?.totalBytes ?? 0;
+                                final label = totBytes > 0
+                                    ? '$recMb MB / ${(totBytes / (1024 * 1024)).toStringAsFixed(1)} MB'
+                                    : '$recMb MB';
+                                return Text(
+                                  label,
+                                  style: const TextStyle(
+                                      color: AppTheme.textMuted, fontSize: 10),
+                                );
+                              },
                             ),
                           ],
                         ),

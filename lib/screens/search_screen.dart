@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../models/music_models.dart';
+import '../services/download_service.dart';
 import '../services/music_api_service.dart';
 import '../services/theme_color_service.dart';
 import '../state/music_player_state.dart';
@@ -50,10 +51,38 @@ class _SearchScreenState extends State<SearchScreen> {
     }
 
     _debounceTimer = Timer(const Duration(milliseconds: 350), () async {
+      final clean = query.trim();
       setState(() => _isSearching = true);
       try {
-        final songs = await MusicApiService.searchOnline(query.trim());
-        final playlists = await MusicApiService.searchMultiSourcePlaylists(query.trim(), songs);
+        List<Song> songs = [];
+        List<Playlist> playlists = [];
+        if (!widget.state.isOffline) {
+          songs = await MusicApiService.searchOnline(clean);
+          playlists = await MusicApiService.searchMultiSourcePlaylists(clean, songs);
+        }
+
+        // Offline / fallback local search across downloaded tracks, history & cached playlists
+        if (songs.isEmpty) {
+          final qLower = clean.toLowerCase();
+          final localSongs = widget.state.allKnownSongs
+              .where((s) =>
+                  s.title.toLowerCase().contains(qLower) ||
+                  s.artist.toLowerCase().contains(qLower) ||
+                  s.album.toLowerCase().contains(qLower))
+              .toList();
+          // Put downloaded tracks first so offline taps play immediately
+          final ds = DownloadService();
+          localSongs.sort((a, b) {
+            final aSaved = ds.isDownloaded(a.id) ? 0 : 1;
+            final bSaved = ds.isDownloaded(b.id) ? 0 : 1;
+            return aSaved.compareTo(bSaved);
+          });
+          songs = localSongs;
+          playlists = [...widget.state.allPlaylists, ...widget.state.endlessPlaylists]
+              .where((pl) => pl.title.toLowerCase().contains(qLower))
+              .toList();
+        }
+
         if (mounted) {
           setState(() {
             _searchResults = songs;

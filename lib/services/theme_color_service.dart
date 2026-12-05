@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:palette_generator/palette_generator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/music_models.dart';
+import 'download_service.dart';
 
 enum ThemeModeOption {
   system,
@@ -253,7 +255,10 @@ class ThemeColorService extends ChangeNotifier {
       return;
     }
 
-    if (song.coverUrl.trim().isEmpty) {
+    final localCover = DownloadService().getLocalCoverPath(song.id) ??
+        DownloadService().getLocalCoverPathForUrl(song.coverUrl);
+
+    if (song.coverUrl.trim().isEmpty && localCover == null) {
       const fallback = Color(0xFF0284C7);
       _baseColorCache[song.id] = fallback;
       _currentPalette = SongColorPalette.fromColor(fallback, themeMode: _themeMode);
@@ -262,8 +267,11 @@ class ThemeColorService extends ChangeNotifier {
     }
 
     try {
+      final ImageProvider provider = localCover != null
+          ? FileImage(File(localCover)) as ImageProvider
+          : NetworkImage(song.coverUrl);
       final palette = await PaletteGenerator.fromImageProvider(
-        NetworkImage(song.coverUrl),
+        provider,
         size: const Size(64, 64),
         maximumColorCount: 8,
       );

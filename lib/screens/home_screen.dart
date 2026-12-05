@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../data/mock_music_repository.dart';
 import '../models/music_models.dart';
+import '../services/download_service.dart';
 import '../services/profile_service.dart';
 import '../services/theme_color_service.dart';
 import '../services/update_service.dart';
@@ -15,8 +16,13 @@ import 'playlist_detail_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final MusicPlayerState state;
+  final VoidCallback? onOpenOfflineVault;
 
-  const HomeScreen({super.key, required this.state});
+  const HomeScreen({
+    super.key,
+    required this.state,
+    this.onOpenOfflineVault,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -245,6 +251,53 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          // Offline status banner + instant Saved Vault shortcut when disconnected
+                          ValueListenableBuilder<bool>(
+                            valueListenable: widget.state.isOfflineNotifier,
+                            builder: (context, offline, _) {
+                              if (!offline) return const SizedBox.shrink();
+                              final savedCount = DownloadService().downloaded.length;
+                              return Padding(
+                                padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                                child: NeumorphicBox(
+                                  borderRadius: 16,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.cloud_off_rounded, color: Color(0xFFF59E0B), size: 20),
+                                      const SizedBox(width: 10),
+                                      Expanded(
+                                        child: Text(
+                                          savedCount > 0
+                                              ? 'Offline Mode • $savedCount downloaded track${savedCount == 1 ? '' : 's'} ready'
+                                              : 'Offline Mode • Download songs while online to play anywhere',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: p.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                      if (savedCount > 0 && widget.onOpenOfflineVault != null)
+                                        TextButton(
+                                          onPressed: widget.onOpenOfflineVault,
+                                          style: TextButton.styleFrom(
+                                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                            minimumSize: Size.zero,
+                                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                          ),
+                                          child: Text(
+                                            'Vault',
+                                            style: TextStyle(color: p.primary, fontWeight: FontWeight.w800, fontSize: 12),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
+
                           // 0. Language / Category Filter Chips (Spotify & JioSaavn style)
                           _buildCategoryFilterBar(p),
                           const SizedBox(height: 18),
