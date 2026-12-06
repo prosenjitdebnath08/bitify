@@ -56,9 +56,14 @@ class _SearchScreenState extends State<SearchScreen> {
       try {
         List<Song> songs = [];
         List<Playlist> playlists = [];
-        if (!widget.state.isOffline) {
+        try {
           songs = await MusicApiService.searchOnline(clean);
           playlists = await MusicApiService.searchMultiSourcePlaylists(clean, songs);
+          if (songs.isNotEmpty) {
+            widget.state.isOfflineNotifier.value = false;
+          }
+        } catch (e) {
+          debugPrint('Online search failed, falling back to local cache: $e');
         }
 
         // Offline / fallback local search across downloaded tracks, history & cached playlists
@@ -101,7 +106,7 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: ThemeColorService(),
+      animation: Listenable.merge([ThemeColorService(), widget.state]),
       builder: (context, _) {
         final p = ThemeColorService().palette;
 

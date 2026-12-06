@@ -65,6 +65,7 @@ void main() {
       expect(state.currentSong?.source, MusicSource.youtube);
       expect(state.currentSong?.lyrics.length, 1);
       expect(state.positionSeconds, 47);
+      expect(state.positionMsNotifier.value, 47000);
       expect(state.isPlaylistQueue, isTrue);
 
       state.dispose();
@@ -88,13 +89,17 @@ void main() {
 
       int wholeStateNotifications = 0;
       int positionNotifications = 0;
+      int positionMsNotifications = 0;
       state.addListener(() => wholeStateNotifications++);
       state.positionNotifier.addListener(() => positionNotifications++);
+      state.positionMsNotifier.addListener(() => positionMsNotifications++);
 
-      // seekTo updates positionNotifier immediately before awaiting platform channel seek
+      // seekTo updates positionNotifier & positionMsNotifier immediately before awaiting platform channel seek
       final seekFuture = state.seekTo(42);
       expect(state.positionSeconds, 42);
+      expect(state.positionMsNotifier.value, 42000);
       expect(positionNotifications, 1);
+      expect(positionMsNotifications, 1);
       expect(wholeStateNotifications, 0);
       await tester.runAsync(() => seekFuture.timeout(const Duration(milliseconds: 200), onTimeout: () {}));
 

@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
@@ -27,9 +28,13 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
   bool _isDraggingSeek = false;
   double _dragSeekValue = 0.0;
   bool _showPlaylist = false;
-  VideoPlayerController? _videoController;
+  final ValueNotifier<VideoPlayerController?> _videoControllerNotifier =
+      ValueNotifier<VideoPlayerController?>(null);
+  VideoPlayerController? get _videoController => _videoControllerNotifier.value;
   String? _activeVideoUrl;
   int _videoSyncGeneration = 0;
+  bool _isSyncSeekingVideo = false;
+  int _lastVideoSeekAtMs = 0;
 
   @override
   void initState() {
@@ -42,6 +47,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
       _rotationController.repeat();
     }
     widget.state.addListener(_onPlayerStateChanged);
+    widget.state.positionMsNotifier.addListener(_onAudioPositionChanged);
     _syncVideoController();
   }
 
@@ -59,6 +65,47 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
     _syncVideoController();
   }
 
+  void _onAudioPositionChanged() {
+    if (!mounted) return;
+    _alignVideoWithAudio();
+  }
+
+  void _alignVideoWithAudio() {
+    final vc = _videoController;
+    if (vc == null || !vc.value.isInitialized) return;
+
+    final audioMs = widget.state.positionMsNotifier.value;
+    final shouldBePlaying =
+        widget.state.isPlaying && (widget.state.isAudioReadyForVideo || audioMs > 0);
+    final videoMs = vc.value.position.inMilliseconds;
+    final driftMs = (audioMs - videoMs).abs();
+
+    if (shouldBePlaying && !vc.value.isPlaying) {
+      if (driftMs > 300) {
+        _seekVideoTo(vc, audioMs);
+      }
+      vc.play();
+    } else if (!shouldBePlaying && vc.value.isPlaying) {
+      vc.pause();
+    }
+
+    if (driftMs > 600) {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      final bool isLargeJump = driftMs > 1500;
+      if (!_isSyncSeekingVideo && (isLargeJump || nowMs - _lastVideoSeekAtMs > 1200)) {
+        _seekVideoTo(vc, audioMs);
+      }
+    }
+  }
+
+  void _seekVideoTo(VideoPlayerController vc, int targetMs) {
+    _isSyncSeekingVideo = true;
+    _lastVideoSeekAtMs = DateTime.now().millisecondsSinceEpoch;
+    vc.seekTo(Duration(milliseconds: targetMs.clamp(0, 1 << 30))).whenComplete(() {
+      _isSyncSeekingVideo = false;
+    });
+  }
+
   Future<void> _syncVideoController() async {
     final song = widget.state.currentSong;
     final videoUrl = (song != null && song.source == MusicSource.youtube)
@@ -66,10 +113,10 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
         : null;
 
     if (videoUrl == null || videoUrl.isEmpty) {
-      if (_videoController != null) {
+      if (_videoController != null || _activeVideoUrl != null) {
         _videoSyncGeneration++;
         final old = _videoController;
-        _videoController = null;
+        _videoControllerNotifier.value = null;
         _activeVideoUrl = null;
         await old?.dispose();
         if (mounted) setState(() {});
@@ -81,7 +128,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
       final syncGen = ++_videoSyncGeneration;
       _activeVideoUrl = videoUrl;
       final old = _videoController;
-      _videoController = null;
+      _videoControllerNotifier.value = null;
       await old?.dispose();
 
       try {
@@ -100,33 +147,29 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
           return;
         }
         await controller.setVolume(0.0);
-        final targetPos = Duration(seconds: widget.state.positionSeconds);
-        if (targetPos > Duration.zero) {
-          await controller.seekTo(targetPos);
+        final initialTargetMs = widget.state.positionMsNotifier.value;
+        if (initialTargetMs > 150) {
+          await controller.seekTo(Duration(milliseconds: initialTargetMs));
+          final afterSeekMs = widget.state.positionMsNotifier.value;
+          if ((afterSeekMs - initialTargetMs).abs() > 400) {
+            await controller.seekTo(Duration(milliseconds: afterSeekMs));
+          }
         }
-        if (widget.state.isPlaying) {
+        if (widget.state.isPlaying &&
+            (widget.state.isAudioReadyForVideo || widget.state.positionMsNotifier.value > 0)) {
           await controller.play();
         }
         if (!mounted || syncGen != _videoSyncGeneration) {
           await controller.dispose();
           return;
         }
-        setState(() {
-          _videoController = controller;
-        });
+        _videoControllerNotifier.value = controller;
+        if (mounted) setState(() {});
       } catch (e) {
         debugPrint('YouTube VideoPlayer init error: $e');
       }
-    } else if (_videoController != null && _videoController!.value.isInitialized) {
-      if (widget.state.isPlaying && !_videoController!.value.isPlaying) {
-        _videoController!.play();
-      } else if (!widget.state.isPlaying && _videoController!.value.isPlaying) {
-        _videoController!.pause();
-      }
-      final diff = (widget.state.positionSeconds - _videoController!.value.position.inSeconds).abs();
-      if (diff > 2) {
-        _videoController!.seekTo(Duration(seconds: widget.state.positionSeconds));
-      }
+    } else {
+      _alignVideoWithAudio();
     }
   }
 
@@ -135,7 +178,9 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
     super.didUpdateWidget(oldWidget);
     if (oldWidget.state != widget.state) {
       oldWidget.state.removeListener(_onPlayerStateChanged);
+      oldWidget.state.positionMsNotifier.removeListener(_onAudioPositionChanged);
       widget.state.addListener(_onPlayerStateChanged);
+      widget.state.positionMsNotifier.addListener(_onAudioPositionChanged);
     }
     _onPlayerStateChanged();
   }
@@ -143,15 +188,24 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
   @override
   void dispose() {
     widget.state.removeListener(_onPlayerStateChanged);
+    widget.state.positionMsNotifier.removeListener(_onAudioPositionChanged);
     _rotationController.dispose();
-    _videoController?.dispose();
+    final old = _videoController;
+    _videoControllerNotifier.value = null;
+    _videoControllerNotifier.dispose();
+    old?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     return AnimatedBuilder(
-      animation: Listenable.merge([widget.state, ThemeColorService(), DownloadService()]),
+      animation: Listenable.merge([
+        widget.state,
+        ThemeColorService(),
+        DownloadService(),
+        _videoControllerNotifier,
+      ]),
       builder: (context, _) {
         final song = widget.state.currentSong;
         if (song == null) {
@@ -635,7 +689,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
       PageRouteBuilder(
         pageBuilder: (_, __, ___) => _FullscreenYoutubeScreen(
           state: widget.state,
-          videoController: _videoController,
+          videoControllerListenable: _videoControllerNotifier,
         ),
         transitionsBuilder: (_, animation, __, child) {
           return FadeTransition(opacity: animation, child: child);
@@ -1675,11 +1729,11 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
 /// Immersive Fullscreen YouTube Player Screen
 class _FullscreenYoutubeScreen extends StatefulWidget {
   final MusicPlayerState state;
-  final VideoPlayerController? videoController;
+  final ValueListenable<VideoPlayerController?> videoControllerListenable;
 
   const _FullscreenYoutubeScreen({
     required this.state,
-    required this.videoController,
+    required this.videoControllerListenable,
   });
 
   @override
@@ -1720,13 +1774,17 @@ class _FullscreenYoutubeScreenState extends State<_FullscreenYoutubeScreen> {
     return Scaffold(
       backgroundColor: Colors.black,
       body: AnimatedBuilder(
-        animation: Listenable.merge([widget.state, ThemeColorService()]),
+        animation: Listenable.merge([
+          widget.state,
+          ThemeColorService(),
+          widget.videoControllerListenable,
+        ]),
         builder: (context, _) {
           final song = widget.state.currentSong;
           if (song == null) return const SizedBox.shrink();
 
           final p = ThemeColorService().palette;
-          final vc = widget.videoController;
+          final vc = widget.videoControllerListenable.value;
           final hasVideo = vc != null && vc.value.isInitialized;
           final duration = widget.state.durationSeconds > 0
               ? widget.state.durationSeconds

@@ -38,9 +38,11 @@ class MusicPlayerState extends ChangeNotifier {
   String? get currentYoutubeVideoUrl => _currentYoutubeVideoUrl;
   bool _isPlaying = false;
   final ValueNotifier<int> positionNotifier = ValueNotifier<int>(0);
+  final ValueNotifier<int> positionMsNotifier = ValueNotifier<int>(0);
   final ValueNotifier<bool> isOfflineNotifier = ValueNotifier<bool>(false);
   final ValueNotifier<String?> playbackErrorNotifier = ValueNotifier<String?>(null);
   bool get isOffline => isOfflineNotifier.value;
+  bool get isAudioReadyForVideo => _hasLoadedCurrentTrackInPlayer;
   Timer? _connectivityTimer;
 
   /// Optional test hook to override network reachability checks cleanly in unit tests.
@@ -206,18 +208,32 @@ class MusicPlayerState extends ChangeNotifier {
 
     final completer = Completer<bool>();
     _connectivityTimer?.cancel();
-    _connectivityTimer = Timer(const Duration(seconds: 2), () {
+    _connectivityTimer = Timer(const Duration(seconds: 3), () {
       if (!completer.isCompleted) completer.complete(false);
     });
 
-    unawaited(
-      InternetAddress.lookup('one.one.one.one').then((res) {
-        final online = res.isNotEmpty && res.first.rawAddress.isNotEmpty;
-        if (!completer.isCompleted) completer.complete(online);
-      }).catchError((_) {
-        if (!completer.isCompleted) completer.complete(false);
-      }),
-    );
+    int failures = 0;
+    const hosts = ['www.youtube.com', 'one.one.one.one'];
+    for (final host in hosts) {
+      unawaited(
+        InternetAddress.lookup(host).then((res) {
+          final ok = res.isNotEmpty && res.first.rawAddress.isNotEmpty;
+          if (ok) {
+            if (!completer.isCompleted) completer.complete(true);
+          } else {
+            failures++;
+            if (failures >= hosts.length && !completer.isCompleted) {
+              completer.complete(false);
+            }
+          }
+        }).catchError((_) {
+          failures++;
+          if (failures >= hosts.length && !completer.isCompleted) {
+            completer.complete(false);
+          }
+        }),
+      );
+    }
 
     final online = await completer.future;
     _connectivityTimer?.cancel();
@@ -366,6 +382,7 @@ class MusicPlayerState extends ChangeNotifier {
         _durationSeconds = savedDur > 0 ? savedDur : restoredSong.durationSeconds;
         final savedPos = prefs.getInt(_prefLastPositionKey) ?? 0;
         _positionSeconds = savedPos.clamp(0, _durationSeconds > 0 ? _durationSeconds : 99999);
+        positionMsNotifier.value = _positionSeconds * 1000;
         _lastPersistedPosition = _positionSeconds;
         _isPlaylistQueue = prefs.getBool(_prefIsPlaylistQueueKey) ?? false;
         _isSingleSongMode = prefs.getBool(_prefIsSingleSongModeKey) ?? false;
@@ -474,6 +491,7 @@ class MusicPlayerState extends ChangeNotifier {
 
   void _initAudioListeners() {
     _posSub = _audioPlayer.onPositionChanged.listen((pos) {
+      positionMsNotifier.value = pos.inMilliseconds;
       final secs = pos.inSeconds;
       if (secs != positionNotifier.value) {
         positionNotifier.value = secs;
@@ -501,13 +519,17 @@ class MusicPlayerState extends ChangeNotifier {
     _completeSub = _audioPlayer.onPlayerComplete.listen((_) {
       if (_repeatMode == BitifyRepeatMode.one) {
         if (_currentSong?.audioUrl != null) {
+          _positionSeconds = 0;
+          positionMsNotifier.value = 0;
           _audioPlayer.seek(Duration.zero);
           _audioPlayer.resume();
+          notifyListeners();
         }
       } else if (_isSingleSongMode && _repeatMode == BitifyRepeatMode.off) {
         // User selected a single song: stop immediately after track finishes
         _isPlaying = false;
         _positionSeconds = 0;
+        positionMsNotifier.value = 0;
         _audioPlayer.seek(Duration.zero);
         _audioPlayer.stop();
         notifyListeners();
@@ -1145,7 +1167,9 @@ class MusicPlayerState extends ChangeNotifier {
     }
 
     // Always start playback cleanly from 0:00 (the very beginning)
+    _hasLoadedCurrentTrackInPlayer = false;
     _positionSeconds = 0;
+    positionMsNotifier.value = 0;
     _lastPersistedPosition = 0;
     _durationSeconds = song.durationSeconds;
     _currentYoutubeVideoUrl = null;
@@ -1227,9 +1251,31 @@ class MusicPlayerState extends ChangeNotifier {
 
       _resolvedAudioUrl = resolvedAudioUrl;
       if (resolvedAudioUrl.isNotEmpty && !resolvedAudioUrl.startsWith('yt://')) {
-        await _audioPlayer.play(UrlSource(resolvedAudioUrl), position: resumePosition);
+        try {
+          await _audioPlayer.play(UrlSource(resolvedAudioUrl), position: resumePosition);
+        } catch (playErr) {
+          if (ytVideoId != null && seqId == _playSequenceId && _currentSong?.id == song.id) {
+            YouTubeService.invalidateCache(ytVideoId);
+            final freshPair = await YouTubeService.resolveStreamUrls(ytVideoId);
+            if (seqId != _playSequenceId || _currentSong?.id != song.id) return;
+            if (freshPair != null) {
+              resolvedAudioUrl = freshPair.audioUrl;
+              _resolvedAudioUrl = resolvedAudioUrl;
+              _currentYoutubeVideoUrl = freshPair.videoUrl;
+              notifyListeners();
+              await _audioPlayer.play(UrlSource(resolvedAudioUrl), position: resumePosition);
+            } else {
+              rethrow;
+            }
+          } else {
+            rethrow;
+          }
+        }
         if (seqId != _playSequenceId) return;
         _hasLoadedCurrentTrackInPlayer = true;
+        isOfflineNotifier.value = false;
+        playbackErrorNotifier.value = null;
+        notifyListeners();
         _prewarmNextYoutubeTrack(song);
         _applyDspWithDelay();
       } else {
@@ -1467,10 +1513,12 @@ class MusicPlayerState extends ChangeNotifier {
 
   Future<void> seekTo(int seconds) async {
     final maxDur = durationSeconds;
-    _positionSeconds = seconds.clamp(0, maxDur);
-    unawaited(_persistPositionOnly(_positionSeconds));
+    final clamped = seconds.clamp(0, maxDur);
+    _positionSeconds = clamped;
+    positionMsNotifier.value = clamped * 1000;
+    unawaited(_persistPositionOnly(clamped));
     try {
-      await _audioPlayer.seek(Duration(seconds: _positionSeconds));
+      await _audioPlayer.seek(Duration(seconds: clamped));
     } catch (e) {
       debugPrint('Error seeking: $e');
     }
@@ -1690,6 +1738,7 @@ class MusicPlayerState extends ChangeNotifier {
     _completeSub?.cancel();
     _audioPlayer.dispose();
     positionNotifier.dispose();
+    positionMsNotifier.dispose();
     isOfflineNotifier.dispose();
     playbackErrorNotifier.dispose();
     _connectivityTimer?.cancel();

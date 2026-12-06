@@ -47,17 +47,51 @@ class YouTubeService {
 
   static const String _visionOsUa =
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15';
+  static const String _iosUa =
+      'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)';
   static const String _androidVrUa =
       'com.google.android.apps.youtube.vr.oculus/1.65.10 '
       '(Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
 
-  static final Map<String, YoutubeStreamPair> _streamCache = {};
+  static const Duration _streamCacheTtl = Duration(minutes: 45);
+  static const Duration _visitorDataTtl = Duration(minutes: 30);
+  static const int _maxProxyTargets = 120;
+
+  static final Map<String, ({YoutubeStreamPair pair, DateTime cachedAt, List<String> tokens})>
+      _streamCache = {};
   static final Map<String, Future<YoutubeStreamPair?>> _inFlightResolves = {};
-  static final Map<String, ({String url, String mimeType, String ua})> _proxyTargets = {};
+  static final Map<String, ({String url, String mimeType, String ua, String videoId})>
+      _proxyTargets = {};
   static HttpServer? _proxyServer;
   static int? _proxyPort;
   static int _tokenCounter = 0;
   static String? _cachedVisitorData;
+  static DateTime? _visitorDataFetchedAt;
+
+  /// Returns a cached stream pair only when it has not expired and all its
+  /// local proxy tokens are still registered.
+  static YoutubeStreamPair? _getValidCachedPair(String videoId) {
+    final entry = _streamCache[videoId];
+    if (entry == null) return null;
+    if (DateTime.now().difference(entry.cachedAt) > _streamCacheTtl ||
+        entry.tokens.any((t) => !_proxyTargets.containsKey(t))) {
+      _streamCache.remove(videoId);
+      return null;
+    }
+    return entry.pair;
+  }
+
+  /// Evict any cached proxy stream URLs for [videoId] so the next attempt re-resolves cleanly.
+  static void invalidateCache(String videoId) {
+    final cleanId = videoId.trim();
+    if (cleanId.isEmpty) return;
+    final removed = _streamCache.remove(cleanId);
+    if (removed != null) {
+      for (final token in removed.tokens) {
+        _proxyTargets.remove(token);
+      }
+    }
+  }
 
   /// Ensure the local loopback HTTP proxy is running and return its port.
   static Future<int> _ensureProxyServer() async {
@@ -81,6 +115,8 @@ class YouTubeService {
       await req.response.close();
       return;
     }
+
+    final bool isHead = req.method.toUpperCase() == 'HEAD';
 
     // Parse incoming Range header (e.g. "bytes=0-" or "bytes=1024-2047")
     final incomingRange = req.headers.value(HttpHeaders.rangeHeader);
@@ -107,11 +143,15 @@ class YouTubeService {
       int? totalSize;
 
       while (true) {
-        final int upperBound = requestedEnd != null
-            ? ((offset + chunkSize - 1) < requestedEnd ? (offset + chunkSize - 1) : requestedEnd)
-            : (totalSize != null && (offset + chunkSize - 1) >= totalSize
-                ? totalSize - 1
-                : offset + chunkSize - 1);
+        final int upperBound = isHead
+            ? start
+            : (requestedEnd != null
+                ? ((offset + chunkSize - 1) < requestedEnd
+                    ? (offset + chunkSize - 1)
+                    : requestedEnd)
+                : (totalSize != null && (offset + chunkSize - 1) >= totalSize
+                    ? totalSize - 1
+                    : offset + chunkSize - 1));
 
         if (upperBound < offset) break;
 
@@ -122,7 +162,13 @@ class YouTubeService {
         final upstreamRes = await client.send(upstreamReq).timeout(const Duration(seconds: 12));
 
         if (upstreamRes.statusCode >= 400) {
-          debugPrint('YouTube proxy upstream ${upstreamRes.statusCode} for ${target.mimeType} (bytes=$offset-$upperBound)');
+          debugPrint(
+            'YouTube proxy upstream ${upstreamRes.statusCode} for ${target.mimeType} (bytes=$offset-$upperBound)',
+          );
+          if (upstreamRes.statusCode == HttpStatus.forbidden ||
+              upstreamRes.statusCode == HttpStatus.gone) {
+            invalidateCache(target.videoId);
+          }
           if (!headersSent) {
             req.response.statusCode = upstreamRes.statusCode;
           }
@@ -139,22 +185,28 @@ class YouTubeService {
         if (!headersSent) {
           headersSent = true;
           final effectiveEnd = requestedEnd ?? (totalSize != null ? totalSize - 1 : null);
-          req.response.statusCode = hasIncomingRange ? HttpStatus.partialContent : HttpStatus.ok;
+          req.response.statusCode =
+              (!isHead && hasIncomingRange) ? HttpStatus.partialContent : HttpStatus.ok;
           req.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
           req.response.headers.set(
             HttpHeaders.contentTypeHeader,
             upstreamRes.headers['content-type'] ?? target.mimeType,
           );
-          if (totalSize != null && effectiveEnd != null) {
-            final totalToSend = effectiveEnd - start + 1;
+          if (totalSize != null && (isHead || effectiveEnd != null)) {
+            final totalToSend = isHead ? totalSize : (effectiveEnd! - start + 1);
             req.response.headers.set(HttpHeaders.contentLengthHeader, '$totalToSend');
-            if (hasIncomingRange) {
+            if (!isHead && hasIncomingRange && effectiveEnd != null) {
               req.response.headers.set(
                 HttpHeaders.contentRangeHeader,
                 'bytes $start-$effectiveEnd/$totalSize',
               );
             }
           }
+        }
+
+        if (isHead) {
+          await upstreamRes.stream.drain<void>();
+          break;
         }
 
         int bytesInChunk = 0;
@@ -185,15 +237,22 @@ class YouTubeService {
     }
   }
 
-  static Future<String> _registerProxyUrl(String remoteUrl, String mimeType, String ua) async {
+  static Future<({String proxyUrl, String token})> _registerProxyUrl(
+    String remoteUrl,
+    String mimeType,
+    String ua,
+    String videoId,
+  ) async {
     final port = await _ensureProxyServer();
     final token = 'yt_${++_tokenCounter}_${DateTime.now().millisecondsSinceEpoch}';
-    _proxyTargets[token] = (url: remoteUrl, mimeType: mimeType, ua: ua);
-    // Keep cache bounded
-    if (_proxyTargets.length > 40) {
+    _proxyTargets[token] = (url: remoteUrl, mimeType: mimeType, ua: ua, videoId: videoId);
+    while (_proxyTargets.length > _maxProxyTargets) {
       _proxyTargets.remove(_proxyTargets.keys.first);
     }
-    return 'http://127.0.0.1:$port/yt?token=$token';
+    return (
+      proxyUrl: 'http://127.0.0.1:$port/yt?token=$token',
+      token: token,
+    );
   }
 
   /// Extract raw YouTube video ID from a song ID (`yt_<id>`) or `yt://<id>` URL.
@@ -373,8 +432,12 @@ class YouTubeService {
     return playlists.take(limit).toList();
   }
 
-  static Future<String?> _getVisitorData() async {
-    if (_cachedVisitorData != null) return _cachedVisitorData;
+  static Future<String?> _getVisitorData({bool forceRefresh = false}) async {
+    final fetchedAt = _visitorDataFetchedAt;
+    final bool stale = fetchedAt == null || DateTime.now().difference(fetchedAt) > _visitorDataTtl;
+    if (!forceRefresh && _cachedVisitorData != null && !stale) {
+      return _cachedVisitorData;
+    }
     try {
       final res = await http
           .post(
@@ -396,7 +459,11 @@ class YouTubeService {
           .timeout(const Duration(seconds: 6));
       if (res.statusCode == 200) {
         final data = jsonDecode(res.body) as Map<String, dynamic>;
-        _cachedVisitorData = data['responseContext']?['visitorData']?.toString();
+        final fresh = data['responseContext']?['visitorData']?.toString();
+        if (fresh != null && fresh.isNotEmpty) {
+          _cachedVisitorData = fresh;
+          _visitorDataFetchedAt = DateTime.now();
+        }
       }
     } catch (e) {
       debugPrint('YouTubeService._getVisitorData error: $e');
@@ -407,38 +474,26 @@ class YouTubeService {
   static Future<Map<String, dynamic>?> _fetchPlayerData({
     required String videoId,
     required String? visitorData,
-    required bool useVisionOs,
+    required ({
+      String ua,
+      String headerId,
+      String headerVersion,
+      Map<String, dynamic> clientFields,
+    }) clientConfig,
   }) async {
-    final ua = useVisionOs ? _visionOsUa : _androidVrUa;
-    final clientPayload = useVisionOs
-        ? {
-            'clientName': 'VISIONOS',
-            'clientVersion': '0.1',
-            'deviceMake': 'Apple',
-            'deviceModel': 'RealityDevice14,1',
-            'osName': 'visionOS',
-            'osVersion': '1.3.21O771',
-            'visitorData': ?visitorData,
-          }
-        : {
-            'clientName': 'ANDROID_VR',
-            'clientVersion': '1.65.10',
-            'deviceMake': 'Oculus',
-            'deviceModel': 'Quest 3',
-            'osName': 'Android',
-            'osVersion': '12L',
-            'androidSdkVersion': '32',
-            'visitorData': ?visitorData,
-          };
+    final clientPayload = {
+      ...clientConfig.clientFields,
+      'visitorData': ?visitorData,
+    };
 
     final res = await http
         .post(
           Uri.parse(_playerEndpoint),
           headers: {
             'Content-Type': 'application/json',
-            'User-Agent': ua,
-            'X-YouTube-Client-Name': useVisionOs ? '101' : '28',
-            'X-YouTube-Client-Version': useVisionOs ? '0.1' : '1.65.10',
+            'User-Agent': clientConfig.ua,
+            'X-YouTube-Client-Name': clientConfig.headerId,
+            'X-YouTube-Client-Version': clientConfig.headerVersion,
             'X-Goog-Visitor-Id': ?visitorData,
           },
           body: jsonEncode({
@@ -460,7 +515,7 @@ class YouTubeService {
   static void prewarmStream(String videoId) {
     final cleanId = videoId.trim();
     if (cleanId.isEmpty ||
-        _streamCache.containsKey(cleanId) ||
+        _getValidCachedPair(cleanId) != null ||
         _inFlightResolves.containsKey(cleanId)) {
       return;
     }
@@ -468,11 +523,11 @@ class YouTubeService {
   }
 
   /// Resolve direct playable audio & video stream URLs (proxied via localhost Range proxy)
-  /// using VISIONOS client (unthrottled full-song & video streams) with ANDROID_VR fallback.
+  /// using VISIONOS client (unthrottled full-song & video streams) with IOS and ANDROID_VR fallbacks.
   static Future<YoutubeStreamPair?> resolveStreamUrls(String videoId) {
     final cleanId = videoId.trim();
     if (cleanId.isEmpty) return Future.value(null);
-    final cached = _streamCache[cleanId];
+    final cached = _getValidCachedPair(cleanId);
     if (cached != null) return Future.value(cached);
 
     final inFlight = _inFlightResolves[cleanId];
@@ -485,39 +540,97 @@ class YouTubeService {
     return future;
   }
 
+  static const _visionOsClient = (
+    ua: _visionOsUa,
+    headerId: '101',
+    headerVersion: '0.1',
+    clientFields: {
+      'clientName': 'VISIONOS',
+      'clientVersion': '0.1',
+      'deviceMake': 'Apple',
+      'deviceModel': 'RealityDevice14,1',
+      'osName': 'visionOS',
+      'osVersion': '1.3.21O771',
+    },
+  );
+
+  static const _iosClient = (
+    ua: _iosUa,
+    headerId: '5',
+    headerVersion: '20.10.4',
+    clientFields: {
+      'clientName': 'IOS',
+      'clientVersion': '20.10.4',
+      'deviceMake': 'Apple',
+      'deviceModel': 'iPhone16,2',
+      'osName': 'iPhone',
+      'osVersion': '18.3.2.22D82',
+    },
+  );
+
+  static const _androidVrClient = (
+    ua: _androidVrUa,
+    headerId: '28',
+    headerVersion: '1.65.10',
+    clientFields: {
+      'clientName': 'ANDROID_VR',
+      'clientVersion': '1.65.10',
+      'deviceMake': 'Oculus',
+      'deviceModel': 'Quest 3',
+      'osName': 'Android',
+      'osVersion': '12L',
+      'androidSdkVersion': '32',
+    },
+  );
+
   /// Resolve direct remote YouTube audio & video URLs + User-Agent for offline downloads or proxy.
   static Future<YoutubeDirectStreamInfo?> resolveDirectStreamInfo(String videoId) async {
     final cleanId = videoId.trim();
     if (cleanId.isEmpty) return null;
 
     try {
-      final visitorData = await _getVisitorData();
+      String? visitorData = await _getVisitorData();
       String usedUa = _visionOsUa;
-      var data = await _fetchPlayerData(
+      Map<String, dynamic>? data = await _fetchPlayerData(
         videoId: cleanId,
         visitorData: visitorData,
-        useVisionOs: true,
+        clientConfig: _visionOsClient,
       );
 
       var streamingData = data?['streamingData'] as Map<String, dynamic>?;
       if (streamingData == null) {
-        usedUa = _androidVrUa;
+        // Re-fetch a fresh visitorData token and retry VISIONOS once in case the cached token tripped bot checks
+        visitorData = await _getVisitorData(forceRefresh: true);
         data = await _fetchPlayerData(
           videoId: cleanId,
           visitorData: visitorData,
-          useVisionOs: false,
+          clientConfig: _visionOsClient,
         );
         streamingData = data?['streamingData'] as Map<String, dynamic>?;
+      }
+
+      if (streamingData == null) {
+        for (final fallback in [_iosClient, _androidVrClient]) {
+          usedUa = fallback.ua;
+          data = await _fetchPlayerData(
+            videoId: cleanId,
+            visitorData: visitorData,
+            clientConfig: fallback,
+          );
+          streamingData = data?['streamingData'] as Map<String, dynamic>?;
+          if (streamingData != null) break;
+        }
       }
       if (streamingData == null) return null;
 
       final adaptive = (streamingData['adaptiveFormats'] as List?) ?? [];
+      final progressive = (streamingData['formats'] as List?) ?? [];
 
-      // Pick best audio/mp4 (AAC) stream from adaptiveFormats
+      // Pick best audio/mp4 (AAC) stream from adaptiveFormats, falling back to muxed formats
       String? bestAudioUrl;
       String audioMime = 'audio/mp4';
       int bestAudioBitrate = -1;
-      for (final f in adaptive) {
+      for (final f in [...adaptive, ...progressive]) {
         final mime = (f['mimeType']?.toString() ?? '').toLowerCase();
         final url = f['url']?.toString();
         if (url == null || url.isEmpty) continue;
@@ -528,6 +641,18 @@ class YouTubeService {
             bestAudioBitrate = bitrate + bonus;
             bestAudioUrl = url;
             audioMime = mime.split(';').first.trim();
+          }
+        }
+      }
+      if (bestAudioUrl == null && progressive.isNotEmpty) {
+        for (final f in progressive) {
+          final mime = (f['mimeType']?.toString() ?? '').toLowerCase();
+          final url = f['url']?.toString();
+          if (url != null && url.isNotEmpty) {
+            bestAudioUrl = url;
+            audioMime = mime.split(';').first.trim();
+            if (audioMime.isEmpty) audioMime = 'video/mp4';
+            break;
           }
         }
       }
@@ -654,25 +779,44 @@ class YouTubeService {
 
   static Future<YoutubeStreamPair?> _resolveStreamUrlsInternal(String videoId) async {
     if (videoId.isEmpty) return null;
-    if (_streamCache.containsKey(videoId)) {
-      return _streamCache[videoId];
-    }
+    final existing = _getValidCachedPair(videoId);
+    if (existing != null) return existing;
 
     try {
       final info = await resolveDirectStreamInfo(videoId);
       if (info == null) return null;
 
-      final proxiedAudio = await _registerProxyUrl(info.audioUrl, info.audioMime, info.userAgent);
-      final proxiedVideo = (info.videoUrl != null && info.videoUrl!.isNotEmpty)
-          ? await _registerProxyUrl(info.videoUrl!, 'video/mp4', info.userAgent)
-          : null;
+      final tokens = <String>[];
+      final audioReg = await _registerProxyUrl(
+        info.audioUrl,
+        info.audioMime,
+        info.userAgent,
+        videoId,
+      );
+      tokens.add(audioReg.token);
+
+      String? proxiedVideo;
+      if (info.videoUrl != null && info.videoUrl!.isNotEmpty) {
+        final videoReg = await _registerProxyUrl(
+          info.videoUrl!,
+          'video/mp4',
+          info.userAgent,
+          videoId,
+        );
+        proxiedVideo = videoReg.proxyUrl;
+        tokens.add(videoReg.token);
+      }
 
       final pair = YoutubeStreamPair(
-        audioUrl: proxiedAudio,
+        audioUrl: audioReg.proxyUrl,
         videoUrl: proxiedVideo,
         userAgent: info.userAgent,
       );
-      _streamCache[videoId] = pair;
+      _streamCache[videoId] = (
+        pair: pair,
+        cachedAt: DateTime.now(),
+        tokens: tokens,
+      );
       return pair;
     } catch (e) {
       debugPrint('YouTubeService.resolveStreamUrls error ($videoId): $e');
