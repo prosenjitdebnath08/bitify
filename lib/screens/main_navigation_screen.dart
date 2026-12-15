@@ -110,28 +110,21 @@ class _MainNavigationScreenState extends State<MainNavigationScreen> {
                       // Persistent Mini Player (listens internally)
                       MiniPlayerBar(state: widget.state),
 
-                      // Neumorphic Frosted Bottom Nav isolated in RepaintBoundary
+                      // Unified Frosted Obsidian Studio Dock isolated in RepaintBoundary
                       RepaintBoundary(
                         child: ClipRRect(
                           child: BackdropFilter(
-                            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                            filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                             child: Container(
-                              height: 64,
+                              height: 62,
                               decoration: BoxDecoration(
-                                color: p.surface.withOpacity(0.92),
+                                color: const Color(0xFF0E1118).withOpacity(0.94),
                                 border: Border(
                                   top: BorderSide(
-                                    color: Colors.white.withOpacity(0.45),
+                                    color: Colors.white.withOpacity(0.09),
                                     width: 1.0,
                                   ),
                                 ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: p.shadowDark.withOpacity(0.4),
-                                    offset: const Offset(0, -4),
-                                    blurRadius: 10,
-                                  ),
-                                ],
                               ),
                               child: Row(
                                 mainAxisAlignment: MainAxisAlignment.spaceAround,

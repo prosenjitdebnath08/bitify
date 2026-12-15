@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:bitify/models/music_models.dart';
+import 'package:bitify/services/theme_color_service.dart';
 import 'package:bitify/state/music_player_state.dart';
 
 void main() {
@@ -104,6 +105,55 @@ void main() {
       await tester.runAsync(() => seekFuture.timeout(const Duration(milliseconds: 200), onTimeout: () {}));
 
       state.dispose();
+    });
+
+    test('Continuous next() advances across mixed language/genre tracks without stopping', () async {
+      SharedPreferences.setMockInitialValues({});
+      MusicPlayerState.connectivityOverride = () async => true;
+      final state = MusicPlayerState();
+      await Future<void>.delayed(const Duration(milliseconds: 40));
+
+      const track1 = Song(
+        id: 'yt_mix_1',
+        title: 'Starboy',
+        artist: 'The Weeknd',
+        album: 'After Hours',
+        durationSeconds: 210,
+        coverUrl: '',
+        audioUrl: 'https://cdn.example.com/1.m4a',
+        source: MusicSource.youtube,
+        language: 'English',
+        genre: 'Synthwave',
+      );
+      const track2 = Song(
+        id: 'yt_mix_2',
+        title: 'Kesariya',
+        artist: 'Arijit Singh',
+        album: 'Brahmastra',
+        durationSeconds: 180,
+        coverUrl: '',
+        audioUrl: 'https://cdn.example.com/2.m4a',
+        source: MusicSource.youtube,
+        language: 'Hindi',
+        genre: 'Bollywood',
+      );
+
+      state.setCurrentSongForTest(track1, queue: [track1, track2]);
+      expect(state.upNextSong?.id, track2.id);
+
+      state.next();
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(state.currentSong?.id, track2.id);
+
+      MusicPlayerState.connectivityOverride = null;
+      state.dispose();
+    });
+
+    test('Default theme uses Obsidian Dark with Cyan primary tint', () {
+      final p = SongColorPalette.defaultPalette();
+      expect(p.isDark, isTrue);
+      expect(p.primary.toARGB32(), 0xFF0EA5E9);
+      expect(p.surface.toARGB32(), 0xFF141821);
     });
   });
 }

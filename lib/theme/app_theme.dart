@@ -1,14 +1,14 @@
 import 'package:flutter/material.dart';
 
 class AppTheme {
-  // Brand colors
-  static const Color background = Color(0xFF090A11);
-  static const Color surface = Color(0xFF131520);
-  static const Color surfaceElevated = Color(0xFF1A1D2D);
-  static const Color primary = Color(0xFF8B5CF6); // Electric Violet
-  static const Color primaryLight = Color(0xFFA78BFA);
-  static const Color secondary = Color(0xFF06B6D4); // Cyber Cyan
-  static const Color accentPink = Color(0xFFEC4899);
+  // Obsidian Dark + Cyan ECC Studio tokens
+  static const Color background = Color(0xFF0B0D12);
+  static const Color surface = Color(0xFF141821);
+  static const Color surfaceElevated = Color(0xFF1B202C);
+  static const Color primary = Color(0xFF0EA5E9); // Taki Cyan
+  static const Color primaryLight = Color(0xFF38BDF8);
+  static const Color secondary = Color(0xFF06B6D4); // Cyan-500
+  static const Color accentPink = Color(0xFFE11D48);
   static const Color accentAmber = Color(0xFFF59E0B);
   
   // Text colors
@@ -18,7 +18,7 @@ class AppTheme {
 
   // Gradients
   static const LinearGradient primaryGradient = LinearGradient(
-    colors: [Color(0xFF8B5CF6), Color(0xFF6366F1)],
+    colors: [Color(0xFF0EA5E9), Color(0xFF0284C7)],
     begin: Alignment.topLeft,
     end: Alignment.bottomRight,
   );

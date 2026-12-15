@@ -101,43 +101,67 @@ class _HomeScreenState extends State<HomeScreen> {
                           return Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Row(
-                                children: [
-                                  NeumorphicBox(
-                                    width: 44,
-                                    height: 44,
-                                    borderRadius: 14,
-                                    padding: const EdgeInsets.all(8),
-                                    child: Image.asset(
-                                      'assets/bitify_logo.png',
-                                      fit: BoxFit.contain,
+                                Row(
+                                  children: [
+                                    Container(
+                                      width: 40,
+                                      height: 40,
+                                      padding: const EdgeInsets.all(7),
+                                      decoration: BoxDecoration(
+                                        color: p.surface,
+                                        borderRadius: BorderRadius.circular(12),
+                                        border: Border.all(
+                                          color: Colors.white.withOpacity(0.09),
+                                        ),
+                                      ),
+                                      child: Image.asset(
+                                        'assets/bitify_logo.png',
+                                        fit: BoxFit.contain,
+                                      ),
                                     ),
-                                  ),
-                                  const SizedBox(width: 12),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        profile.name,
-                                        style: TextStyle(
-                                          fontSize: 18,
-                                          fontWeight: FontWeight.w900,
-                                          color: p.textPrimary,
-                                          letterSpacing: -0.3,
+                                    const SizedBox(width: 10),
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            Text(
+                                              profile.name == 'Music Lover' ? 'Bitify' : profile.name,
+                                              style: TextStyle(
+                                                fontSize: 17,
+                                                fontWeight: FontWeight.w800,
+                                                color: p.textPrimary,
+                                                letterSpacing: -0.3,
+                                              ),
+                                            ),
+                                            const SizedBox(width: 6),
+                                            ValueListenableBuilder<bool>(
+                                              valueListenable: widget.state.isOfflineNotifier,
+                                              builder: (_, offline, __) => Container(
+                                                width: 7,
+                                                height: 7,
+                                                decoration: BoxDecoration(
+                                                  shape: BoxShape.circle,
+                                                  color: offline
+                                                      ? const Color(0xFFF59E0B)
+                                                      : const Color(0xFF10B981),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ),
-                                      ),
-                                      Text(
-                                        'Bitify Music Player',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: p.textSecondary,
-                                          fontWeight: FontWeight.w500,
+                                        Text(
+                                          'Continuous Auto-Queue Active',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: p.textSecondary,
+                                            fontWeight: FontWeight.w500,
+                                          ),
                                         ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
                               Row(
                                 children: [
                                   // Theme Shuffle Button (Dark / Light / System)
@@ -298,24 +322,25 @@ class _HomeScreenState extends State<HomeScreen> {
                             },
                           ),
 
-                          // 0. Language / Category Filter Chips (Spotify & JioSaavn style)
+                          // 0. Language / Category Filter Chips
                           _buildCategoryFilterBar(p),
-                          const SizedBox(height: 18),
+                          const SizedBox(height: 16),
 
-                          // 1. SECTION: Trending (Circular elevated well buttons, exact match to reference screenshot)
-                          _buildSectionHeader('Trending', p),
-                          const SizedBox(height: 12),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 20),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
-                              children: [
-                                for (int i = 0; i < 3 && i < (trendingFiltered.isNotEmpty ? trendingFiltered.length : songs.length); i++)
-                                  _buildTrendingCircularButton((trendingFiltered.isNotEmpty ? trendingFiltered : songs)[i], p),
-                              ],
-                            ),
+                          // 1. Daily Endless Flow Hero Card (Concentric radii: outer 20, pad 12 -> inner 8)
+                          _buildDailyFlowHeroCard(
+                            trendingFiltered.isNotEmpty ? trendingFiltered : songs,
+                            p,
                           ),
-                          const SizedBox(height: 28),
+                          const SizedBox(height: 22),
+
+                          // 2. Quick Picks 2-Column Scannable Grid (Auto-queues rest cleanly!)
+                          _buildSectionHeader('Quick Picks', p, badge: 'AUTO-QUEUES REST', badgeColor: p.primary),
+                          const SizedBox(height: 12),
+                          _buildQuickPicksGrid(
+                            trendingFiltered.isNotEmpty ? trendingFiltered : songs,
+                            p,
+                          ),
+                          const SizedBox(height: 26),
 
                           // 2. SPOTIFY FEATURED PLAYLISTS
                           if (_selectedCategory == 'All' || _selectedCategory == 'Spotify') ...[
@@ -573,36 +598,23 @@ class _HomeScreenState extends State<HomeScreen> {
               curve: Curves.easeOutCubic,
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
               decoration: BoxDecoration(
-                color: isSelected ? p.primary.withOpacity(0.2) : p.surface,
+                color: isSelected ? p.primary : p.surface,
                 borderRadius: BorderRadius.circular(19),
                 border: Border.all(
-                  color: isSelected ? p.primary : p.textSecondary.withOpacity(0.2),
-                  width: isSelected ? 1.5 : 1.0,
+                  color: isSelected
+                      ? p.primary
+                      : Colors.white.withOpacity(p.isDark ? 0.09 : 0.14),
+                  width: 1.0,
                 ),
-                boxShadow: isSelected
-                    ? [
-                        BoxShadow(
-                          color: p.glow.withOpacity(0.4),
-                          blurRadius: 10,
-                          offset: const Offset(0, 3),
-                        ),
-                      ]
-                    : [
-                        BoxShadow(
-                          color: p.shadowDark.withOpacity(0.4),
-                          blurRadius: 4,
-                          offset: const Offset(2, 2),
-                        ),
-                      ],
               ),
               child: Center(
                 child: Text(
                   cat,
                   style: TextStyle(
                     fontSize: 12,
-                    fontWeight: isSelected ? FontWeight.w800 : FontWeight.w600,
-                    color: isSelected ? p.primary : p.textPrimary,
-                    letterSpacing: 0.3,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                    color: isSelected ? Colors.white : p.textPrimary,
+                    letterSpacing: 0.2,
                   ),
                 ),
               ),
@@ -1053,32 +1065,267 @@ class _HomeScreenState extends State<HomeScreen> {
     _openPlaylistDetail(context, playlist, p);
   }
 
-  /// Circular neumorphic button in the Trending row
-  Widget _buildTrendingCircularButton(Song song, SongColorPalette p) {
-    final isCurrent = song.id == widget.state.currentSong?.id;
+  /// Daily Endless Flow Hero Card (Concentric Radius: outer 20, pad 12 -> inner 8)
+  Widget _buildDailyFlowHeroCard(List<Song> mixPool, SongColorPalette p) {
+    final pool = mixPool.isNotEmpty ? mixPool : MockMusicRepository.allSongs;
+    final previewNames = pool.take(3).map((s) => s.title).join(', ');
+    final heroCover = pool.isNotEmpty ? pool.first.coverUrl : '';
 
-    return GestureDetector(
-      onTap: () => widget.state.playSingleSong(song),
-      child: Column(
-        children: [
-          NeumorphicBox(
-            width: 76,
-            height: 76,
-            isCircle: true,
-            hasGlow: isCurrent,
-            glowColor: p.glow,
-            padding: const EdgeInsets.all(5),
-            child: ClipOval(
-              child: CachedArtworkImage(
-                url: song.coverUrl,
-                cacheWidth: 200,
-                cacheHeight: 200,
-                fit: BoxFit.cover,
-                errorBuilder: (_, __, ___) => _buildImageFallback(borderRadius: 38, palette: p),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              p.primary.withOpacity(0.14),
+              p.surface,
+            ],
+          ),
+          border: Border.all(
+            color: Colors.white.withOpacity(p.isDark ? 0.09 : 0.14),
+            width: 1.0,
+          ),
+        ),
+        child: Column(
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 74,
+                  height: 74,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.white.withOpacity(0.12), width: 1),
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: CachedArtworkImage(
+                      url: heroCover,
+                      width: 74,
+                      height: 74,
+                      cacheWidth: 220,
+                      cacheHeight: 220,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => _buildImageFallback(
+                        width: 74,
+                        height: 74,
+                        borderRadius: 8,
+                        palette: p,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: p.primary.withOpacity(0.16),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: Text(
+                          'UP NEXT READY • ${pool.length} TRACKS',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.7,
+                            color: p.primary,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        'Daily Endless Flow',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: p.textPrimary,
+                          letterSpacing: -0.2,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        previewNames,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: p.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: SizedBox(
+                    height: 40,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: p.primary,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                      onPressed: () {
+                        if (pool.isNotEmpty) {
+                          widget.state.playSong(pool.first, newQueue: pool);
+                        }
+                      },
+                      icon: const Padding(
+                        padding: EdgeInsets.only(left: 2),
+                        child: Icon(Icons.play_arrow_rounded, size: 18),
+                      ),
+                      label: const Text(
+                        'Play Continuous Mix',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                SizedBox(
+                  height: 40,
+                  child: OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: p.surface,
+                      foregroundColor: p.textPrimary,
+                      side: BorderSide(color: Colors.white.withOpacity(0.10)),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                    onPressed: () {
+                      if (pool.isNotEmpty) {
+                        final shuffled = List<Song>.from(pool)..shuffle();
+                        widget.state.playSong(shuffled.first, newQueue: shuffled);
+                      }
+                    },
+                    child: const Text(
+                      'Shuffle',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Dense 2-Column Quick Picks Grid (Auto-queues rest of list cleanly)
+  Widget _buildQuickPicksGrid(List<Song> sourcePool, SongColorPalette p) {
+    final items = sourcePool.take(6).toList();
+    if (items.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: GridView.builder(
+        shrinkWrap: true,
+        physics: const NeverScrollableScrollPhysics(),
+        itemCount: items.length,
+        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount: 2,
+          mainAxisSpacing: 10,
+          crossAxisSpacing: 10,
+          childAspectRatio: 2.75,
+        ),
+        itemBuilder: (context, idx) {
+          final song = items[idx];
+          final isCurrent = song.id == widget.state.currentSong?.id;
+          return GestureDetector(
+            onTap: () => widget.state.playSong(song, newQueue: sourcePool),
+            child: Container(
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: isCurrent ? p.primary.withOpacity(0.14) : p.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: isCurrent
+                      ? p.primary
+                      : Colors.white.withOpacity(p.isDark ? 0.08 : 0.14),
+                  width: 1.0,
+                ),
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 40,
+                    height: 40,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(color: Colors.white.withOpacity(0.10)),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(6),
+                      child: CachedArtworkImage(
+                        url: song.coverUrl,
+                        width: 40,
+                        height: 40,
+                        cacheWidth: 140,
+                        cacheHeight: 140,
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, __, ___) => _buildImageFallback(
+                          width: 40,
+                          height: 40,
+                          borderRadius: 6,
+                          palette: p,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 9),
+                  Expanded(
+                    child: Column(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          song.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: isCurrent ? p.primary : p.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 1),
+                        Text(
+                          song.source == MusicSource.youtube ? 'YouTube Video' : song.artist,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
-        ],
+          );
+        },
       ),
     );
   }

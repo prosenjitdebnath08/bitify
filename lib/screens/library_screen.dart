@@ -473,7 +473,7 @@ class _LibraryScreenState extends State<LibraryScreen> with SingleTickerProvider
                   isCurrent: isCurrent,
                   isPlaying: widget.state.isPlaying && isCurrent,
                   isLiked: widget.state.isSongLiked(e.song.id),
-                  onTap: () => widget.state.playSong(e.song),
+                  onTap: () => widget.state.playSong(e.song, newQueue: downloadedSongs),
                   onLikeTap: () => widget.state.toggleLike(e.song.id),
                 );
               }),

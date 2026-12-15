@@ -42,34 +42,27 @@ class NeumorphicBox extends StatelessWidget {
           shape: isCircle ? BoxShape.circle : BoxShape.rectangle,
           borderRadius: isCircle ? null : BorderRadius.circular(borderRadius),
           boxShadow: [
-            // Dark bottom-right shadow
             BoxShadow(
-              color: p.shadowDark.withOpacity(0.85),
-              offset: const Offset(5, 6),
-              blurRadius: 10,
-              spreadRadius: 0,
+              color: p.isDark ? Colors.black.withOpacity(0.32) : p.shadowDark.withOpacity(0.35),
+              offset: const Offset(0, 6),
+              blurRadius: 16,
+              spreadRadius: -4,
             ),
-            // Light top-left highlight
-            BoxShadow(
-              color: p.shadowLight,
-              offset: const Offset(-5, -5),
-              blurRadius: 10,
-              spreadRadius: 0,
-            ),
-            // Optional vibrant ambient glow
             if (hasGlow)
               BoxShadow(
-                color: glowColor ?? p.glow,
+                color: (glowColor ?? p.glow).withOpacity(0.28),
                 offset: const Offset(0, 4),
-                blurRadius: 18,
-                spreadRadius: 2,
+                blurRadius: 16,
+                spreadRadius: 0,
               ),
           ],
           border: Border.all(
-            color: p.isDark
-                ? Colors.white.withOpacity(0.12)
-                : Colors.white.withOpacity(0.60),
-            width: p.isDark ? 1.0 : 1.2,
+            color: hasGlow
+                ? p.primary.withOpacity(0.45)
+                : (p.isDark
+                    ? Colors.white.withOpacity(0.09)
+                    : Colors.black.withOpacity(0.08)),
+            width: 1.0,
           ),
         );
 

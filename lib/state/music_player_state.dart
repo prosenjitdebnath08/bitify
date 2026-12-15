@@ -77,6 +77,8 @@ class MusicPlayerState extends ChangeNotifier {
   bool _isPlaylistQueue = false;
   List<Song> _originalPlaylistQueue = [];
   int _playSequenceId = 0;
+  int _lastCompletedSeqId = -1;
+  int _consecutiveFailedTracks = 0;
 
   bool get isPlaylistQueue => _isPlaylistQueue;
 
@@ -192,10 +194,31 @@ class MusicPlayerState extends ChangeNotifier {
     _hollywoodSongs = MockMusicRepository.allSongs.where((s) => SpotifyAlgorithmService.normalizeLanguage(s) == 'english').toList();
     _bengaliSongs = MockMusicRepository.allSongs.where((s) => SpotifyAlgorithmService.normalizeLanguage(s) == 'bengali').toList();
 
+    _configureAudioContext();
     _initAudioListeners();
     _restorePlaybackState();
     _loadOnlineTrendingCatalog();
     AudioDspService.init();
+  }
+
+  void _configureAudioContext() {
+    try {
+      unawaited(
+        AudioPlayer.global
+            .setAudioContext(
+              AudioContext(
+                android: const AudioContextAndroid(
+                  isSpeakerphoneOn: false,
+                  stayAwake: true,
+                  contentType: AndroidContentType.music,
+                  usageType: AndroidUsageType.media,
+                  audioFocus: AndroidAudioFocus.gain,
+                ),
+              ),
+            )
+            .catchError((_) {}),
+      );
+    } catch (_) {}
   }
 
   /// Fast DNS check to update [isOfflineNotifier]. Never throws and cancels cleanly on dispose.
@@ -509,6 +532,10 @@ class MusicPlayerState extends ChangeNotifier {
     });
 
     _stateSub = _audioPlayer.onPlayerStateChanged.listen((state) {
+      if (state == PlayerState.completed) {
+        _handleTrackCompletion();
+        return;
+      }
       final playing = state == PlayerState.playing;
       if (_isPlaying != playing) {
         _isPlaying = playing;
@@ -517,26 +544,36 @@ class MusicPlayerState extends ChangeNotifier {
     });
 
     _completeSub = _audioPlayer.onPlayerComplete.listen((_) {
-      if (_repeatMode == BitifyRepeatMode.one) {
-        if (_currentSong?.audioUrl != null) {
-          _positionSeconds = 0;
-          positionMsNotifier.value = 0;
-          _audioPlayer.seek(Duration.zero);
-          _audioPlayer.resume();
-          notifyListeners();
-        }
-      } else if (_isSingleSongMode && _repeatMode == BitifyRepeatMode.off) {
-        // User selected a single song: stop immediately after track finishes
-        _isPlaying = false;
+      _handleTrackCompletion();
+    });
+  }
+
+  void _handleTrackCompletion() {
+    if (_repeatMode == BitifyRepeatMode.one) {
+      if (_currentSong?.audioUrl != null) {
         _positionSeconds = 0;
         positionMsNotifier.value = 0;
         _audioPlayer.seek(Duration.zero);
-        _audioPlayer.stop();
+        _audioPlayer.resume();
         notifyListeners();
-      } else {
-        next();
       }
-    });
+      return;
+    }
+
+    if (_lastCompletedSeqId == _playSequenceId) return;
+    _lastCompletedSeqId = _playSequenceId;
+
+    if (_isSingleSongMode && _repeatMode == BitifyRepeatMode.off) {
+      // Explicit single-song mode with repeat off
+      _isPlaying = false;
+      _positionSeconds = 0;
+      positionMsNotifier.value = 0;
+      _audioPlayer.seek(Duration.zero);
+      _audioPlayer.stop();
+      notifyListeners();
+    } else {
+      next();
+    }
   }
 
   Future<void> _loadOnlineTrendingCatalog() async {
@@ -1048,6 +1085,31 @@ class MusicPlayerState extends ChangeNotifier {
 
   bool get isSingleSongMode => _isSingleSongMode;
 
+  /// Next track likely to play when current track finishes or user skips forward.
+  Song? get upNextSong {
+    if (_queue.isEmpty || _currentSong == null) return null;
+    final current = _currentSong!;
+    final currentIdx = _queue.indexWhere((s) => s.id == current.id);
+    final offline = isOfflineNotifier.value;
+
+    for (int offset = 1; offset <= _queue.length; offset++) {
+      final idx = (currentIdx == -1 ? 0 : currentIdx) + offset;
+      if (idx >= _queue.length) {
+        if (_repeatMode != BitifyRepeatMode.all) break;
+        final wrapped = _queue[idx % _queue.length];
+        if (wrapped.id != current.id && (!offline || DownloadService().isDownloaded(wrapped.id))) {
+          return wrapped;
+        }
+        continue;
+      }
+      final candidate = _queue[idx];
+      if (candidate.id != current.id && (!offline || DownloadService().isDownloaded(candidate.id))) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
   @visibleForTesting
   void setCurrentSongForTest(Song song, {List<Song>? queue, bool isPlaylistQueue = false}) {
     _userPlayEpoch++;
@@ -1273,6 +1335,7 @@ class MusicPlayerState extends ChangeNotifier {
         }
         if (seqId != _playSequenceId) return;
         _hasLoadedCurrentTrackInPlayer = true;
+        _consecutiveFailedTracks = 0;
         isOfflineNotifier.value = false;
         playbackErrorNotifier.value = null;
         notifyListeners();
@@ -1280,6 +1343,17 @@ class MusicPlayerState extends ChangeNotifier {
         _applyDspWithDelay();
       } else {
         await checkConnectivity();
+        if (!isOfflineNotifier.value &&
+            _queue.length > 1 &&
+            !_isSingleSongMode &&
+            _consecutiveFailedTracks < 2 &&
+            seqId == _playSequenceId) {
+          _consecutiveFailedTracks++;
+          Future.delayed(const Duration(milliseconds: 250), () {
+            if (seqId == _playSequenceId) next();
+          });
+          return;
+        }
         _isPlaying = false;
         _hasLoadedCurrentTrackInPlayer = false;
         playbackErrorNotifier.value = isOfflineNotifier.value
@@ -1293,6 +1367,17 @@ class MusicPlayerState extends ChangeNotifier {
         isOfflineNotifier.value = true;
       } else {
         unawaited(checkConnectivity());
+      }
+      if (!isOfflineNotifier.value &&
+          _queue.length > 1 &&
+          !_isSingleSongMode &&
+          _consecutiveFailedTracks < 2 &&
+          seqId == _playSequenceId) {
+        _consecutiveFailedTracks++;
+        Future.delayed(const Duration(milliseconds: 250), () {
+          if (seqId == _playSequenceId) next();
+        });
+        return;
       }
       _isPlaying = false;
       _hasLoadedCurrentTrackInPlayer = false;
@@ -1418,7 +1503,7 @@ class MusicPlayerState extends ChangeNotifier {
       return;
     }
 
-    // Algorithmic queue mode: look ahead in _queue for next matching song (or offline downloaded track)
+    // Algorithmic queue mode: first look ahead for same-vibe song, then fall back to next playable track
     int nextIndex = currentIndex != -1 ? currentIndex + 1 : 0;
     while (nextIndex < _queue.length) {
       final candidate = _queue[nextIndex];
@@ -1431,6 +1516,18 @@ class MusicPlayerState extends ChangeNotifier {
         return;
       }
       nextIndex++;
+    }
+
+    // Fallback: play the next available song in _queue even if genre/language differs
+    int anyNextIndex = currentIndex != -1 ? currentIndex + 1 : 0;
+    while (anyNextIndex < _queue.length) {
+      final candidate = _queue[anyNextIndex];
+      final matchesOffline = !offline || DownloadService().isDownloaded(candidate.id);
+      if (matchesOffline && candidate.id != current.id) {
+        playSong(candidate, preserveQueueOrder: true);
+        return;
+      }
+      anyNextIndex++;
     }
 
     if (offline) {
@@ -1446,27 +1543,35 @@ class MusicPlayerState extends ChangeNotifier {
       final firstMatching = _queue.firstWhere(
         (s) =>
             (!offline || DownloadService().isDownloaded(s.id)) &&
+            s.id != current.id &&
             SpotifyAlgorithmService.isSameLanguage(s, current) &&
             SpotifyAlgorithmService.isSameGenreCluster(s, current),
-        orElse: () => _queue.first,
+        orElse: () => _queue.firstWhere(
+          (s) => (!offline || DownloadService().isDownloaded(s.id)) && s.id != current.id,
+          orElse: () => _queue.first,
+        ),
       );
       playSong(firstMatching, preserveQueueOrder: true);
     } else {
-      final pool = MockMusicRepository.allSongs;
+      final pool = _onlineTrending.isNotEmpty ? _onlineTrending : MockMusicRepository.allSongs;
       final nextSong = SpotifyAlgorithmService.getNextAlgorithmicSong(
         current,
         pool,
         _history.map((s) => s.id).toSet(),
       );
-      if (nextSong.id != current.id &&
-          SpotifyAlgorithmService.isSameLanguage(nextSong, current) &&
-          SpotifyAlgorithmService.isSameGenreCluster(nextSong, current)) {
+      if (nextSong.id != current.id) {
         _queue.add(nextSong);
         playSong(nextSong, preserveQueueOrder: true);
       } else {
-        _isPlaying = false;
-        _audioPlayer.stop();
-        notifyListeners();
+        final unplayed = pool.where((s) => s.id != current.id).toList();
+        if (unplayed.isNotEmpty) {
+          _queue.add(unplayed.first);
+          playSong(unplayed.first, preserveQueueOrder: true);
+        } else {
+          _isPlaying = false;
+          _audioPlayer.stop();
+          notifyListeners();
+        }
       }
     }
   }

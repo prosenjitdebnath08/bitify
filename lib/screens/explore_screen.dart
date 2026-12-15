@@ -609,11 +609,11 @@ class _ExploreScreenState extends State<ExploreScreen> {
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: const Text(
-                                'STOPS AFTER TRACK',
+                                'AUTO-CONTINUE QUEUE',
                                 style: TextStyle(
                                   fontSize: 8,
                                   fontWeight: FontWeight.w800,
-                                  color: Color(0xFFF59E0B),
+                                  color: Color(0xFF0EA5E9),
                                   letterSpacing: 0.5,
                                 ),
                               ),
@@ -628,13 +628,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
                             isPlaying: widget.state.isPlaying && song.id == widget.state.currentSong?.id,
                             isLiked: widget.state.isSongLiked(song.id),
                             onTap: () {
-                              widget.state.playSingleSong(song);
-                              ScaffoldMessenger.of(context).showSnackBar(
-                                SnackBar(
-                                  content: Text('Playing "${song.title}" (Single Song Mode)'),
-                                  duration: const Duration(seconds: 2),
-                                ),
-                              );
+                              widget.state.playSong(song, newQueue: _searchResults);
                             },
                             onLikeTap: () => widget.state.toggleLike(song.id),
                           ),

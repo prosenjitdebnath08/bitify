@@ -36,52 +36,36 @@ class SongColorPalette {
     required this.isDark,
   });
 
-  static SongColorPalette defaultPalette([ThemeModeOption mode = ThemeModeOption.system]) {
+  static SongColorPalette defaultPalette([ThemeModeOption mode = ThemeModeOption.dark]) {
     final isPlatformDark = WidgetsBinding.instance.platformDispatcher.platformBrightness == Brightness.dark;
     final isDark = mode == ThemeModeOption.dark || (mode == ThemeModeOption.system && isPlatformDark);
     if (isDark) {
-      return SongColorPalette.createDark(const Color(0xFF0284C7));
+      return SongColorPalette.createDark(const Color(0xFF0EA5E9));
     } else {
-      return SongColorPalette.createLight(const Color(0xFF0284C7));
+      return SongColorPalette.createLight(const Color(0xFF0EA5E9));
     }
   }
 
   factory SongColorPalette.createDark(Color baseColor) {
     final hsl = HSLColor.fromColor(baseColor);
 
-    // Deep rich dark background with subtle tint of the song's hue
-    final bg = HSLColor.fromAHSL(
-      1.0,
-      hsl.hue,
-      (hsl.saturation * 0.35).clamp(0.08, 0.28),
-      0.09, // ~9% lightness
-    ).toColor();
+    // Obsidian Dark base (#0B0D12) with ≤10% ambient song-hue warmth (clean matte contrast)
+    final bg = Color.lerp(const Color(0xFF0B0D12), baseColor, 0.08) ?? const Color(0xFF0B0D12);
 
-    // Slightly elevated surface for cards and capsules
-    final surface = HSLColor.fromAHSL(
-      1.0,
-      hsl.hue,
-      (hsl.saturation * 0.30).clamp(0.08, 0.25),
-      0.14, // ~14% lightness
-    ).toColor();
+    // Tactile stepped surface (#141821)
+    const surface = Color(0xFF141821);
 
-    // Dual shadows for dark neumorphism
-    final shadowDark = Colors.black.withOpacity(0.85);
-    final shadowLight = HSLColor.fromAHSL(
-      1.0,
-      hsl.hue,
-      (hsl.saturation * 0.20).clamp(0.05, 0.22),
-      0.24,
-    ).toColor().withOpacity(0.35);
+    // Crisp dark architectural elevation & subtle cyan hairline glow
+    final shadowDark = Colors.black.withOpacity(0.65);
+    final shadowLight = Colors.white.withOpacity(0.05);
 
-    // Vibrant accent and glowing rim
-    final vibrant = hsl.withSaturation(0.90).withLightness(0.55).toColor();
-    final accent = hsl.withHue((hsl.hue + 35) % 360).withSaturation(0.85).withLightness(0.60).toColor();
-    final glow = vibrant.withOpacity(0.65);
+    // Confirmed Cyan primary tint + subtle artwork ambient accent
+    const vibrant = Color(0xFF0EA5E9);
+    final accent = hsl.withSaturation(0.78).withLightness(0.56).toColor();
+    final glow = vibrant.withOpacity(0.32);
 
-    // High contrast text for dark mode
-    const textPrimary = Color(0xFFF8FAFC); // Slate-50 pure crisp white
-    const textSecondary = Color(0xFF94A3B8); // Slate-400 clear readable gray
+    const textPrimary = Color(0xFFF8FAFC);
+    const textSecondary = Color(0xFF94A3B8);
 
     return SongColorPalette(
       primary: vibrant,
@@ -169,7 +153,7 @@ class ThemeColorService extends ChangeNotifier {
 
   static const String _prefThemeKey = 'bitify_theme_mode_preference';
 
-  ThemeModeOption _themeMode = ThemeModeOption.system;
+  ThemeModeOption _themeMode = ThemeModeOption.dark;
   ThemeModeOption get themeMode => _themeMode;
 
   Song? _lastSong;
@@ -200,7 +184,7 @@ class ThemeColorService extends ChangeNotifier {
       } else if (modeStr == 'light') {
         _themeMode = ThemeModeOption.light;
       } else {
-        _themeMode = ThemeModeOption.system;
+        _themeMode = ThemeModeOption.dark;
       }
       _recalculateCurrentPalette();
     } catch (_) {}

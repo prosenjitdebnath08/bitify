@@ -118,13 +118,37 @@ class _SearchScreenState extends State<SearchScreen> {
         return Scaffold(
           backgroundColor: Colors.transparent,
           appBar: AppBar(
-            title: Text(
-              'Universal Search',
-              style: TextStyle(
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-                color: p.textPrimary,
-              ),
+            title: Row(
+              children: [
+                Text(
+                  'Search & Queue',
+                  style: TextStyle(
+                    fontSize: 21,
+                    fontWeight: FontWeight.w800,
+                    color: p.textPrimary,
+                    letterSpacing: -0.3,
+                  ),
+                ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF10B981).withOpacity(0.14),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: const Color(0xFF10B981).withOpacity(0.35),
+                    ),
+                  ),
+                  child: const Text(
+                    'Auto-Continue On',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: Color(0xFF34D399),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
           body: Column(
@@ -135,20 +159,11 @@ class _SearchScreenState extends State<SearchScreen> {
                 child: Container(
                   decoration: BoxDecoration(
                     color: p.surface,
-                    borderRadius: BorderRadius.circular(16),
+                    borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: p.isDark
-                          ? Colors.white.withOpacity(0.12)
-                          : Colors.white.withOpacity(0.65),
+                      color: Colors.white.withOpacity(p.isDark ? 0.09 : 0.14),
                       width: 1.0,
                     ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: p.shadowDark.withOpacity(p.isDark ? 0.6 : 0.3),
-                        blurRadius: 10,
-                        offset: const Offset(0, 3),
-                      ),
-                    ],
                   ),
                   child: TextField(
                     controller: _searchController,

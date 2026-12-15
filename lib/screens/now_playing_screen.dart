@@ -28,6 +28,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
   bool _isDraggingSeek = false;
   double _dragSeekValue = 0.0;
   bool _showPlaylist = false;
+  bool _preferVinylForYoutube = false;
   final ValueNotifier<VideoPlayerController?> _videoControllerNotifier =
       ValueNotifier<VideoPlayerController?>(null);
   VideoPlayerController? get _videoController => _videoControllerNotifier.value;
@@ -222,16 +223,15 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
         return Scaffold(
           backgroundColor: p.background,
           body: AnimatedContainer(
-            duration: const Duration(milliseconds: 600),
+            duration: const Duration(milliseconds: 500),
             curve: Curves.easeInOut,
             decoration: BoxDecoration(
-              color: p.background,
               gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0.0, 0.55],
                 colors: [
-                  p.background,
-                  p.surface,
+                  Color.lerp(p.background, p.accent, p.isDark ? 0.16 : 0.12) ?? p.background,
                   p.background,
                 ],
               ),
@@ -241,65 +241,56 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                 behavior: HitTestBehavior.translucent,
                 onVerticalDragEnd: (details) {
                   if (details.primaryVelocity == null) return;
-                  if (details.primaryVelocity! < -120) {
-                    // Swipe UP -> show playlist in the blank space
-                    if (!_showPlaylist) {
-                      setState(() => _showPlaylist = true);
-                    }
-                  } else if (details.primaryVelocity! > 120) {
-                    // Swipe DOWN -> return to vinyl turntable stage
-                    if (_showPlaylist) {
-                      setState(() => _showPlaylist = false);
-                    }
+                  if (details.primaryVelocity! < -120 && !_showPlaylist) {
+                    setState(() => _showPlaylist = true);
+                  } else if (details.primaryVelocity! > 120 && _showPlaylist) {
+                    setState(() => _showPlaylist = false);
                   }
                 },
-                child: Stack(
-                  children: [
-                    // 1. Top Bar with back button and options
-                    Positioned(
-                      top: 10,
-                      left: 16,
-                      right: 16,
-                      child: Row(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 8),
+                      // 1. Top Studio Header Bar
+                      Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          NeumorphicBox(
-                            width: 44,
-                            height: 44,
-                            borderRadius: 22,
+                          _studioCircleButton(
+                            icon: Icons.keyboard_arrow_down_rounded,
+                            iconSize: 24,
+                            p: p,
                             onTap: () => Navigator.pop(context),
-                            child: Icon(
-                              Icons.arrow_back_ios_new_rounded,
-                              size: 18,
-                              color: p.textPrimary,
-                            ),
                           ),
-                          NeumorphicBox(
-                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                            borderRadius: 16,
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                            decoration: BoxDecoration(
+                              color: p.surface,
+                              borderRadius: BorderRadius.circular(20),
+                              border: Border.all(
+                                color: Colors.white.withOpacity(p.isDark ? 0.09 : 0.14),
+                              ),
+                            ),
                             child: Row(
+                              mainAxisSize: MainAxisSize.min,
                               children: [
                                 Container(
-                                  width: 8,
-                                  height: 8,
+                                  width: 7,
+                                  height: 7,
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
                                     color: p.primary,
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: p.glow,
-                                        blurRadius: 8,
-                                        spreadRadius: 2,
-                                      ),
-                                    ],
                                   ),
                                 ),
-                                const SizedBox(width: 8),
+                                const SizedBox(width: 7),
                                 Text(
-                                  song.source.displayName.toUpperCase(),
+                                  song.source == MusicSource.youtube && !_preferVinylForYoutube
+                                      ? 'YOUTUBE • SYNCED'
+                                      : '${song.source.displayName.toUpperCase()} • STUDIO',
                                   style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                    letterSpacing: 0.7,
                                     color: p.textPrimary,
                                   ),
                                 ),
@@ -308,41 +299,20 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                           ),
                           Row(
                             children: [
-                              // Theme Shuffle Button (Dark / Light / System)
-                              NeumorphicBox(
-                                width: 44,
-                                height: 44,
-                                borderRadius: 22,
-                                onTap: () async {
-                                  await ThemeColorService().cycleThemeMode();
-                                  final mode = ThemeColorService().themeMode;
-                                  final label = mode == ThemeModeOption.dark
-                                      ? 'Dark'
-                                      : (mode == ThemeModeOption.light ? 'Light' : 'System Default');
-                                  if (context.mounted) {
-                                    ScaffoldMessenger.of(context).showSnackBar(
-                                      SnackBar(
-                                        content: Text('Theme set to: $label'),
-                                        duration: const Duration(seconds: 1),
-                                      ),
-                                    );
-                                  }
-                                },
-                                child: Icon(
-                                  ThemeColorService().themeMode == ThemeModeOption.dark
-                                      ? Icons.dark_mode_rounded
-                                      : (ThemeColorService().themeMode == ThemeModeOption.light
-                                          ? Icons.light_mode_rounded
-                                          : Icons.brightness_auto_rounded),
-                                  size: 20,
-                                  color: p.primary,
-                                ),
+                              _studioCircleButton(
+                                icon: _showPlaylist
+                                    ? Icons.play_circle_outline_rounded
+                                    : Icons.queue_music_rounded,
+                                iconSize: 20,
+                                iconColor: _showPlaylist ? p.primary : p.textPrimary,
+                                p: p,
+                                onTap: () => setState(() => _showPlaylist = !_showPlaylist),
                               ),
                               const SizedBox(width: 8),
-                              NeumorphicBox(
-                                width: 44,
-                                height: 44,
-                                borderRadius: 22,
+                              _studioCircleButton(
+                                icon: Icons.tune_rounded,
+                                iconSize: 19,
+                                p: p,
                                 onTap: () {
                                   Navigator.push(
                                     context,
@@ -351,182 +321,77 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                                     ),
                                   );
                                 },
-                                child: Icon(
-                                  Icons.tune_rounded,
-                                  size: 20,
-                                  color: p.textPrimary,
-                                ),
                               ),
                             ],
                           ),
                         ],
                       ),
-                    ),
 
-                    // 2. Track Typography (Top Left, exactly matching the reference design)
-                    Positioned(
-                      top: 76,
-                      left: 24,
-                      right: 90,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            song.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 28,
-                              fontWeight: FontWeight.w900,
-                              color: p.textPrimary,
-                              letterSpacing: -0.5,
-                              height: 1.15,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            song.album,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w600,
-                              color: p.textSecondary,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            song.artist,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w400,
-                              color: p.textSecondary.withOpacity(0.85),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          // Subtle tap/swipe toggle pill
-                          GestureDetector(
-                            onTap: () => setState(() => _showPlaylist = !_showPlaylist),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                              decoration: BoxDecoration(
-                                color: p.surface,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(
-                                  color: p.isDark ? Colors.white.withOpacity(0.12) : Colors.white.withOpacity(0.55),
-                                  width: 1.0,
-                                ),
-                                boxShadow: [
-                                  BoxShadow(
-                                    color: p.shadowDark.withOpacity(0.35),
-                                    blurRadius: 6,
-                                    offset: const Offset(0, 2),
-                                  ),
-                                ],
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    _showPlaylist ? Icons.keyboard_arrow_down_rounded : Icons.keyboard_arrow_up_rounded,
-                                    size: 16,
-                                    color: p.primary,
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    _showPlaylist
-                                        ? (song.source == MusicSource.youtube
-                                            ? 'Swipe down for Video'
-                                            : 'Swipe down for Disc')
-                                        : 'Swipe up for Playlist',
-                                    style: TextStyle(
-                                      fontSize: 10,
-                                      fontWeight: FontWeight.w700,
-                                      color: p.textSecondary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                      // 2. Centered Full-Width Studio Stage (Video, Vinyl, or Queue)
+                      Expanded(
+                        child: _showPlaylist
+                            ? Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 14),
+                                child: _buildPlaylistQueue(song, p),
+                              )
+                            : LayoutBuilder(
+                                builder: (context, constraints) {
+                                  final hasToggle = song.source == MusicSource.youtube;
+                                  final maxMediaH =
+                                      (constraints.maxHeight - (hasToggle ? 46 : 8))
+                                          .clamp(120.0, double.infinity);
+                                  final videoBoxW = math.min(
+                                    constraints.maxWidth,
+                                    (maxMediaH - 14) * (16 / 9),
+                                  );
+                                  final diskSize = math
+                                      .min(constraints.maxWidth * 0.65, maxMediaH)
+                                      .clamp(120.0, 265.0);
 
-                    // 3. Right Blank Space: Vinyl Record Cutout (or Rectangle Box for YouTube) OR Scrollable Playlist Queue on Swipe Up
-                    if (!_showPlaylist)
-                      if (song.source == MusicSource.youtube)
-                        Positioned(
-                          left: 88,
-                          right: 18,
-                          top: size.height * 0.25,
-                          bottom: 148,
-                          child: GestureDetector(
-                            onVerticalDragEnd: (details) {
-                              if (details.primaryVelocity != null && details.primaryVelocity! < -100) {
-                                setState(() => _showPlaylist = true);
-                              }
-                            },
-                            child: Center(
-                              child: _buildYoutubeRectangleBox(song, p, size),
-                            ),
-                          ),
-                        )
-                      else
-                        Positioned(
-                          right: -size.width * 0.28,
-                          top: size.height * 0.22,
-                          child: GestureDetector(
-                            onVerticalDragEnd: (details) {
-                              if (details.primaryVelocity != null && details.primaryVelocity! < -100) {
-                                setState(() => _showPlaylist = true);
-                              }
-                            },
-                            child: _buildVinylTurntable(song, p, size),
-                          ),
-                        )
-                    else
-                      Positioned(
-                        left: 88,
-                        right: 18,
-                        top: size.height * 0.20,
-                        bottom: 124,
-                        child: GestureDetector(
-                          onVerticalDragEnd: (details) {
-                            if (details.primaryVelocity != null && details.primaryVelocity! > 100) {
-                              setState(() => _showPlaylist = false);
-                            }
-                          },
-                          child: _buildPlaylistQueue(song, p),
-                        ),
+                                  return Column(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
+                                      if (hasToggle && !_preferVinylForYoutube) ...[
+                                        SizedBox(
+                                          width: videoBoxW,
+                                          child: _buildYoutubeRectangleBox(song, p, size),
+                                        ),
+                                        const SizedBox(height: 12),
+                                        _buildStageTogglePill(
+                                          label: 'Switch to Audio Vinyl View',
+                                          p: p,
+                                          onTap: () => setState(() => _preferVinylForYoutube = true),
+                                        ),
+                                      ] else ...[
+                                        _buildVinylTurntable(song, p, size, diskSizeOverride: diskSize),
+                                        if (hasToggle) ...[
+                                          const SizedBox(height: 12),
+                                          _buildStageTogglePill(
+                                            label: 'Switch to Video Stage',
+                                            p: p,
+                                            onTap: () => setState(() => _preferVinylForYoutube = false),
+                                          ),
+                                        ],
+                                      ],
+                                    ],
+                                  );
+                                },
+                              ),
                       ),
 
-                    // 4. Floating Left Control Capsule Bar (positioned below track header & swipe pill)
-                    Positioned(
-                      left: 20,
-                      top: size.height * 0.255,
-                      child: _buildVerticalControlCapsule(song, p),
-                    ),
+                      // 3. Editorial Track Metadata + 40x40 Action Buttons
+                      _buildTrackMetadataAndActions(song, p),
+                      const SizedBox(height: 12),
 
-                    // 5. Bottom Neumorphic Seekbar & Controls (isolates 1s timer ticks cleanly)
-                    Positioned(
-                      bottom: 40,
-                      left: 20,
-                      right: 20,
-                      child: _buildBottomSeekBar(song, p, duration),
-                    ),
+                      // 4. Tactile Seekbar + Tabular Timers + Up-Next Badge
+                      _buildBottomSeekBar(song, p, duration),
+                      const SizedBox(height: 10),
 
-                    // 6. Visible Bottom Logo in Player (Bitify Master Audio / Spotify Algorithm)
-                    Positioned(
-                      bottom: 12,
-                      left: 0,
-                      right: 0,
-                      child: _buildBottomLogo(p),
-                    ),
-                  ],
+                      // 5. Ergonomic Transport Controls Row
+                      _buildBottomTransportRow(p),
+                      const SizedBox(height: 16),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -537,148 +402,355 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
   }
 
   /// YouTube 16:9 Rectangle Box replacing the rotary disc when playing YouTube songs
+  /// YouTube 16:9 Stage Box (Concentric Radius: outer 20, pad 6 -> inner 14)
   Widget _buildYoutubeRectangleBox(Song song, SongColorPalette p, Size size) {
     final hasVideo = _videoController != null && _videoController!.value.isInitialized;
 
     return RepaintBoundary(
       child: Container(
+        padding: const EdgeInsets.all(6),
         decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
-        color: p.surface,
-        boxShadow: [
-          BoxShadow(
-            color: p.glow,
-            blurRadius: 28,
-            spreadRadius: 4,
+          borderRadius: BorderRadius.circular(20),
+          color: p.surface,
+          border: Border.all(
+            color: Colors.white.withOpacity(p.isDark ? 0.09 : 0.14),
+            width: 1.0,
           ),
-          BoxShadow(
-            color: p.shadowDark.withOpacity(0.85),
-            offset: const Offset(6, 10),
-            blurRadius: 18,
-          ),
-        ],
-        border: Border.all(
-          color: p.isDark ? Colors.white.withOpacity(0.2) : Colors.white.withOpacity(0.75),
-          width: 2.0,
         ),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(20),
-        child: AspectRatio(
-          aspectRatio: 16 / 9,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              // Video stream or HD YouTube thumbnail
-              if (hasVideo)
-                FittedBox(
-                  fit: BoxFit.cover,
-                  child: SizedBox(
-                    width: _videoController!.value.size.width,
-                    height: _videoController!.value.size.height,
-                    child: VideoPlayer(_videoController!),
-                  ),
-                )
-              else
-                CachedArtworkImage(
-                  url: song.coverUrl,
-                  cacheWidth: 720,
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, __, ___) => Container(
-                    color: Colors.black87,
-                    child: const Center(
-                      child: Icon(Icons.play_circle_fill_rounded, color: Color(0xFFFF0000), size: 54),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                if (hasVideo)
+                  FittedBox(
+                    fit: BoxFit.cover,
+                    child: SizedBox(
+                      width: _videoController!.value.size.width,
+                      height: _videoController!.value.size.height,
+                      child: VideoPlayer(_videoController!),
+                    ),
+                  )
+                else
+                  CachedArtworkImage(
+                    url: song.coverUrl,
+                    cacheWidth: 720,
+                    fit: BoxFit.cover,
+                    errorBuilder: (_, __, ___) => Container(
+                      color: Colors.black87,
+                      child: const Center(
+                        child: Icon(Icons.play_circle_fill_rounded, color: Color(0xFFFF0000), size: 54),
+                      ),
                     ),
                   ),
-                ),
 
-              // Subtle vignette for readable overlays
-              Container(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      Colors.black.withOpacity(0.35),
-                      Colors.transparent,
-                      Colors.black.withOpacity(0.55),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Top-left YouTube pill badge
-              Positioned(
-                top: 10,
-                left: 10,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                // Subtle vignette
+                Container(
                   decoration: BoxDecoration(
-                    color: const Color(0xFFFF0000),
-                    borderRadius: BorderRadius.circular(8),
-                    boxShadow: [
-                      BoxShadow(
-                        color: const Color(0xFFFF0000).withOpacity(0.45),
-                        blurRadius: 8,
-                      ),
-                    ],
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.play_arrow_rounded, color: Colors.white, size: 12),
-                      SizedBox(width: 3),
-                      Text(
-                        'YOUTUBE',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 9,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.8,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // Bottom-right Fullscreen Option Button
-              Positioned(
-                bottom: 10,
-                right: 10,
-                child: GestureDetector(
-                  onTap: () => _openFullscreenYoutubePlayer(context),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withOpacity(0.68),
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(color: Colors.white.withOpacity(0.28), width: 1),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.fullscreen_rounded, color: Colors.white, size: 18),
-                        SizedBox(width: 4),
-                        Text(
-                          'FULLSCREEN',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.6,
-                          ),
-                        ),
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        Colors.black.withOpacity(0.28),
+                        Colors.transparent,
+                        Colors.black.withOpacity(0.45),
                       ],
                     ),
                   ),
+                ),
+
+                // Top-left HD VIDEO pill badge
+                Positioned(
+                  top: 10,
+                  left: 10,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFDC2626),
+                      borderRadius: BorderRadius.circular(7),
+                    ),
+                    child: const Text(
+                      'HD VIDEO',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.7,
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Bottom-left Sync status + Bottom-right Fullscreen pill
+                Positioned(
+                  bottom: 10,
+                  left: 10,
+                  child: Text(
+                    hasVideo ? 'A/V Sync Locked' : 'Buffering Video...',
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                Positioned(
+                  bottom: 8,
+                  right: 8,
+                  child: GestureDetector(
+                    onTap: () => _openFullscreenYoutubePlayer(context),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.62),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: Colors.white.withOpacity(0.22), width: 1),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.fullscreen_rounded, color: Colors.white, size: 16),
+                          SizedBox(width: 4),
+                          Text(
+                            'FULLSCREEN',
+                            style: TextStyle(
+                              color: Colors.white,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 0.6,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _studioCircleButton({
+    required IconData icon,
+    required SongColorPalette p,
+    required VoidCallback onTap,
+    double size = 40,
+    double iconSize = 20,
+    Color? iconColor,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: p.surface,
+          border: Border.all(
+            color: Colors.white.withOpacity(p.isDark ? 0.09 : 0.14),
+          ),
+        ),
+        child: Icon(icon, size: iconSize, color: iconColor ?? p.textPrimary),
+      ),
+    );
+  }
+
+  Widget _buildStageTogglePill({
+    required String label,
+    required SongColorPalette p,
+    required VoidCallback onTap,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+        decoration: BoxDecoration(
+          color: p.surface,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: Colors.white.withOpacity(p.isDark ? 0.09 : 0.14)),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: p.textSecondary,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTrackMetadataAndActions(Song song, SongColorPalette p) {
+    final isLiked = widget.state.isSongLiked(song.id);
+    final ds = DownloadService();
+    final isDownloaded = ds.isDownloaded(song.id);
+    final isDownloading = ds.isDownloading(song.id);
+    final isFailed = ds.isFailed(song.id);
+
+    return Row(
+      children: [
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                song.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: p.textPrimary,
+                  letterSpacing: -0.3,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                '${song.artist} • ${song.album}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w500,
+                  color: p.textSecondary,
                 ),
               ),
             ],
           ),
         ),
-      ),
-    ),
+        const SizedBox(width: 8),
+        _studioCircleButton(
+          icon: isDownloaded
+              ? Icons.download_done_rounded
+              : (isDownloading
+                  ? Icons.downloading_rounded
+                  : (isFailed ? Icons.error_outline_rounded : Icons.download_rounded)),
+          iconColor: isDownloaded
+              ? const Color(0xFF10B981)
+              : (isFailed ? Colors.redAccent : (isDownloading ? p.primary : p.textPrimary)),
+          p: p,
+          onTap: () {
+            if (isDownloaded) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('${song.title} is saved offline'),
+                  action: SnackBarAction(
+                    label: 'Delete',
+                    textColor: const Color(0xFFEF4444),
+                    onPressed: () => DownloadService().deleteSong(song.id),
+                  ),
+                ),
+              );
+            } else if (isDownloading) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Downloading audio for offline playback...')),
+              );
+            } else {
+              if (isFailed) {
+                DownloadService().retryDownload(song);
+              } else {
+                DownloadService().startDownload(song);
+              }
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text('Downloading ${song.title}...'),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+          },
+        ),
+        const SizedBox(width: 8),
+        _studioCircleButton(
+          icon: Icons.playlist_add_rounded,
+          p: p,
+          onTap: () => _showAddToPlaylistBottomSheet(context, song, p),
+        ),
+        const SizedBox(width: 8),
+        _studioCircleButton(
+          icon: isLiked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
+          iconColor: isLiked ? const Color(0xFFF43F5E) : p.textPrimary,
+          p: p,
+          onTap: () => widget.state.toggleLike(song.id),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildBottomTransportRow(SongColorPalette p) {
+    final isPlaying = widget.state.isPlaying;
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        IconButton(
+          icon: Icon(
+            Icons.shuffle_rounded,
+            size: 20,
+            color: widget.state.isShuffle ? p.primary : p.textSecondary,
+          ),
+          tooltip: 'Shuffle Mode',
+          onPressed: widget.state.toggleShuffle,
+        ),
+        _studioCircleButton(
+          icon: Icons.skip_previous_rounded,
+          size: 48,
+          iconSize: 26,
+          p: p,
+          onTap: widget.state.previous,
+        ),
+        GestureDetector(
+          onTap: widget.state.togglePlayPause,
+          child: Container(
+            width: 64,
+            height: 64,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: p.primary,
+              boxShadow: [
+                BoxShadow(
+                  color: p.primary.withOpacity(0.35),
+                  blurRadius: 18,
+                  offset: const Offset(0, 6),
+                ),
+              ],
+            ),
+            child: Center(
+              child: Padding(
+                padding: EdgeInsets.only(left: isPlaying ? 0 : 2),
+                child: Icon(
+                  isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                  size: 32,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
+        ),
+        _studioCircleButton(
+          icon: Icons.skip_next_rounded,
+          size: 48,
+          iconSize: 26,
+          p: p,
+          onTap: widget.state.next,
+        ),
+        IconButton(
+          icon: Icon(
+            widget.state.repeatMode == BitifyRepeatMode.one
+                ? Icons.repeat_one_rounded
+                : Icons.repeat_rounded,
+            size: 20,
+            color: widget.state.repeatMode != BitifyRepeatMode.off ? p.primary : p.textSecondary,
+          ),
+          tooltip: 'Repeat Mode',
+          onPressed: widget.state.toggleRepeat,
+        ),
+      ],
     );
   }
 
@@ -699,54 +771,41 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
     );
   }
 
-  /// Right Vinyl Turntable Cutout with ambient glow and rotation
-  Widget _buildVinylTurntable(Song song, SongColorPalette p, Size size) {
-    final diskSize = size.width * 0.88;
+  /// Centered Vinyl Turntable for Audio Mode
+  Widget _buildVinylTurntable(
+    Song song,
+    SongColorPalette p,
+    Size size, {
+    double? diskSizeOverride,
+  }) {
+    final diskSize = diskSizeOverride ?? (size.width * 0.62).clamp(200.0, 265.0);
 
     return RepaintBoundary(
       child: Container(
         width: diskSize,
         height: diskSize,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: p.surface,
-        boxShadow: [
-          // Enhanced glowing aura matching song thumbnail
-          BoxShadow(
-            color: p.glow,
-            blurRadius: 36,
-            spreadRadius: 8,
-          ),
-          BoxShadow(
-            color: p.shadowDark.withOpacity(0.9),
-            offset: const Offset(10, 14),
-            blurRadius: 22,
-          ),
-          BoxShadow(
-            color: p.shadowLight,
-            offset: const Offset(-8, -8),
-            blurRadius: 18,
-          ),
-        ],
-        border: Border.all(
-          color: p.isDark ? Colors.white.withOpacity(0.18) : Colors.white.withOpacity(0.7),
-          width: 2.5,
-        ),
-      ),
-      padding: const EdgeInsets.all(16),
-      child: Container(
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color: Colors.black,
+          color: p.surface,
+          border: Border.all(
+            color: Colors.white.withOpacity(p.isDark ? 0.12 : 0.25),
+            width: 1.5,
+          ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withOpacity(0.4),
-              blurRadius: 16,
+              color: p.primary.withOpacity(0.18),
+              blurRadius: 32,
               spreadRadius: 2,
             ),
           ],
         ),
-        padding: const EdgeInsets.all(6),
+        padding: const EdgeInsets.all(12),
+        child: Container(
+          decoration: const BoxDecoration(
+            shape: BoxShape.circle,
+            color: Color(0xFF0A0B0F),
+          ),
+          padding: const EdgeInsets.all(6),
         child: AnimatedBuilder(
           animation: _rotationController,
           builder: (context, child) {
@@ -798,180 +857,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
         ),
       ),
     ),
-    );
-  }
-
-  /// Floating Vertical Control Capsule on the left
-  Widget _buildVerticalControlCapsule(Song song, SongColorPalette p) {
-    final isLiked = widget.state.isSongLiked(song.id);
-    final isPlaying = widget.state.isPlaying;
-    final ds = DownloadService();
-    final isDownloaded = ds.isDownloaded(song.id);
-    final isDownloading = ds.isDownloading(song.id);
-    final isFailed = ds.isFailed(song.id);
-
-    return NeumorphicBox(
-      width: 54,
-      height: 430,
-      borderRadius: 27,
-      hasGlow: true,
-      glowColor: p.glow.withOpacity(0.3),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-        children: [
-          // 1. Shuffle Option Button
-          IconButton(
-            icon: Icon(
-              Icons.shuffle_rounded,
-              size: 20,
-              color: widget.state.isShuffle ? p.primary : p.textSecondary,
-            ),
-            tooltip: 'Shuffle Mode',
-            onPressed: () {
-              widget.state.toggleShuffle();
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Shuffle: ${widget.state.isShuffle ? "Enabled" : "Disabled"}'),
-                  duration: const Duration(seconds: 1),
-                ),
-              );
-            },
-          ),
-
-          // 2. Repeat / Loop Option Button
-          IconButton(
-            icon: Icon(
-              widget.state.repeatMode == BitifyRepeatMode.one
-                  ? Icons.repeat_one_rounded
-                  : Icons.repeat_rounded,
-              size: 20,
-              color: widget.state.repeatMode != BitifyRepeatMode.off
-                  ? p.primary
-                  : p.textSecondary,
-            ),
-            tooltip: 'Repeat Mode',
-            onPressed: () {
-              widget.state.toggleRepeat();
-              final modeText = widget.state.repeatMode == BitifyRepeatMode.all
-                  ? 'Repeat All'
-                  : (widget.state.repeatMode == BitifyRepeatMode.one ? 'Repeat One' : 'Repeat Off');
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text('Repeat: $modeText'),
-                  duration: const Duration(seconds: 1),
-                ),
-              );
-            },
-          ),
-
-          // 3. Next Track
-          IconButton(
-            icon: Icon(
-              Icons.skip_next_rounded,
-              size: 24,
-              color: p.textPrimary,
-            ),
-            tooltip: 'Next Track',
-            onPressed: widget.state.next,
-          ),
-
-          // 4. Play / Pause Button (Embossed Neumorphic circle in center)
-          NeumorphicBox(
-            width: 44,
-            height: 44,
-            isCircle: true,
-            hasGlow: isPlaying,
-            glowColor: p.glow,
-            onTap: widget.state.togglePlayPause,
-            child: Center(
-              child: Icon(
-                isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,
-                size: 26,
-                color: isPlaying ? p.primary : p.textPrimary,
-              ),
-            ),
-          ),
-
-          // 5. Previous Track
-          IconButton(
-            icon: Icon(
-              Icons.skip_previous_rounded,
-              size: 24,
-              color: p.textPrimary,
-            ),
-            tooltip: 'Previous Track',
-            onPressed: widget.state.previous,
-          ),
-
-          // 6. Heart / Like Button (Red if liked)
-          IconButton(
-            icon: Icon(
-              isLiked ? Icons.favorite_rounded : Icons.favorite_border_rounded,
-              size: 22,
-              color: isLiked ? const Color(0xFFEF4444) : p.textSecondary,
-            ),
-            tooltip: 'Favorite',
-            onPressed: () => widget.state.toggleLike(song.id),
-          ),
-
-          // 7. Download Button (Just below the love sign)
-          IconButton(
-            icon: Icon(
-              isDownloaded
-                  ? Icons.download_done_rounded
-                  : (isDownloading
-                      ? Icons.downloading_rounded
-                      : (isFailed ? Icons.error_outline_rounded : Icons.download_rounded)),
-              size: 22,
-              color: isDownloaded
-                  ? const Color(0xFF10B981)
-                  : (isFailed ? Colors.redAccent : (isDownloading ? p.primary : p.textSecondary)),
-            ),
-            tooltip: isDownloaded ? 'Downloaded (Offline Ready)' : (isFailed ? 'Retry Download' : 'Download Song'),
-            onPressed: () {
-              if (isDownloaded) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('${song.title} is saved offline'),
-                    action: SnackBarAction(
-                      label: 'Delete',
-                      textColor: const Color(0xFFEF4444),
-                      onPressed: () => DownloadService().deleteSong(song.id),
-                    ),
-                  ),
-                );
-              } else if (isDownloading) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Downloading audio for offline playback...')),
-                );
-              } else {
-                if (isFailed) {
-                  DownloadService().retryDownload(song);
-                } else {
-                  DownloadService().startDownload(song);
-                }
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text('Downloading ${song.title}...'),
-                    duration: const Duration(seconds: 2),
-                  ),
-                );
-              }
-            },
-          ),
-
-          // 8. Add to Playlist / Create Playlist Button
-          IconButton(
-            icon: Icon(
-              Icons.playlist_add_rounded,
-              size: 23,
-              color: p.textSecondary,
-            ),
-            tooltip: 'Add to Playlist',
-            onPressed: () => _showAddToPlaylistBottomSheet(context, song, p),
-          ),
-        ],
-      ),
     );
   }
 
@@ -1322,213 +1207,110 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
     );
   }
 
-  /// Bottom Seekbar Card (isolates 1s timer ticks cleanly)
+  /// Compact Full-Width Seekbar with Tabular Numerals & Up-Next Pill
   Widget _buildBottomSeekBar(
     Song song,
     SongColorPalette p,
     int duration,
   ) {
-    return NeumorphicBox(
-      borderRadius: 22,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          ValueListenableBuilder<int>(
-            valueListenable: widget.state.positionNotifier,
-            builder: (context, rawPos, _) {
-              final currentSeconds = rawPos.clamp(0, duration);
-              final progress = (currentSeconds / duration).clamp(0.0, 1.0);
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 4,
-                      activeTrackColor: p.primary,
-                      inactiveTrackColor: p.shadowDark.withOpacity(0.5),
-                      thumbColor: p.primary,
-                      thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
-                      overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-                    ),
-                    child: Slider(
-                      value: _isDraggingSeek ? _dragSeekValue : progress,
-                      onChangeStart: (val) {
-                        setState(() {
-                          _isDraggingSeek = true;
-                          _dragSeekValue = val;
-                        });
-                      },
-                      onChanged: (val) {
-                        setState(() {
-                          _dragSeekValue = val;
-                        });
-                      },
-                      onChangeEnd: (val) {
-                        setState(() {
-                          _isDraggingSeek = false;
-                        });
-                        widget.state.seekTo((val * duration).toInt());
-                      },
-                    ),
+    final upNext = widget.state.upNextSong;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ValueListenableBuilder<int>(
+          valueListenable: widget.state.positionNotifier,
+          builder: (context, rawPos, _) {
+            final currentSeconds = rawPos.clamp(0, duration);
+            final progress = (currentSeconds / duration).clamp(0.0, 1.0);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 4,
+                    activeTrackColor: p.primary,
+                    inactiveTrackColor: Colors.white.withOpacity(p.isDark ? 0.12 : 0.25),
+                    thumbColor: p.primary,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
                   ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          _formatTime(currentSeconds),
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                        Text(
-                          _formatTime(duration),
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
+                  child: Slider(
+                    value: _isDraggingSeek ? _dragSeekValue : progress,
+                    onChangeStart: (val) {
+                      setState(() {
+                        _isDraggingSeek = true;
+                        _dragSeekValue = val;
+                      });
+                    },
+                    onChanged: (val) {
+                      setState(() {
+                        _dragSeekValue = val;
+                      });
+                    },
+                    onChangeEnd: (val) {
+                      setState(() {
+                        _isDraggingSeek = false;
+                      });
+                      widget.state.seekTo((val * duration).toInt());
+                    },
                   ),
-                ],
-              );
-            },
-          ),
-          const SizedBox(height: 8),
-          // Interactive Player Options: Shuffle, Mode, Repeat
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              // Shuffle Option Button
-              GestureDetector(
-                onTap: () {
-                  widget.state.toggleShuffle();
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Shuffle: ${widget.state.isShuffle ? "Enabled" : "Disabled"}'),
-                      duration: const Duration(seconds: 1),
-                    ),
-                  );
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: widget.state.isShuffle ? p.primary.withOpacity(0.18) : Colors.transparent,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: widget.state.isShuffle ? p.primary : p.textSecondary.withOpacity(0.25),
-                      width: 1,
-                    ),
-                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6),
                   child: Row(
-                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Icon(
-                        Icons.shuffle_rounded,
-                        size: 15,
-                        color: widget.state.isShuffle ? p.primary : p.textSecondary,
-                      ),
-                      const SizedBox(width: 4),
                       Text(
-                        'Shuffle',
+                        _formatTime(currentSeconds),
                         style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: widget.state.isShuffle ? FontWeight.w800 : FontWeight.w600,
-                          color: widget.state.isShuffle ? p.primary : p.textSecondary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: p.textSecondary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                      Flexible(
+                        child: Container(
+                          margin: const EdgeInsets.symmetric(horizontal: 8),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: p.surface,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: Colors.white.withOpacity(p.isDark ? 0.08 : 0.14),
+                            ),
+                          ),
+                          child: Text(
+                            upNext != null
+                                ? 'Up Next: ${upNext.title}'
+                                : 'Continuous Auto-Queue Active',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                              color: p.textPrimary,
+                            ),
+                          ),
+                        ),
+                      ),
+                      Text(
+                        _formatTime(duration),
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: p.textSecondary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
                         ),
                       ),
                     ],
                   ),
                 ),
-              ),
-
-              // Playback mode indicator (Single Track vs Playlist Flow)
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: p.surface,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(
-                  widget.state.isSingleSongMode ? 'SINGLE TRACK' : 'PLAYLIST FLOW',
-                  style: TextStyle(
-                    fontSize: 9,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: 0.6,
-                    color: widget.state.isSingleSongMode ? const Color(0xFFF59E0B) : const Color(0xFF1DB954),
-                  ),
-                ),
-              ),
-
-              // Repeat Option Button
-              GestureDetector(
-                onTap: () {
-                  widget.state.toggleRepeat();
-                  final modeText = widget.state.repeatMode == BitifyRepeatMode.all
-                      ? 'Repeat All'
-                      : (widget.state.repeatMode == BitifyRepeatMode.one ? 'Repeat One' : 'Repeat Off');
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text('Repeat: $modeText'),
-                      duration: const Duration(seconds: 1),
-                    ),
-                  );
-                },
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: widget.state.repeatMode != BitifyRepeatMode.off
-                        ? p.primary.withOpacity(0.18)
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(
-                      color: widget.state.repeatMode != BitifyRepeatMode.off
-                          ? p.primary
-                          : p.textSecondary.withOpacity(0.25),
-                      width: 1,
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        widget.state.repeatMode == BitifyRepeatMode.one
-                            ? Icons.repeat_one_rounded
-                            : Icons.repeat_rounded,
-                        size: 15,
-                        color: widget.state.repeatMode != BitifyRepeatMode.off
-                            ? p.primary
-                            : p.textSecondary,
-                      ),
-                      const SizedBox(width: 4),
-                      Text(
-                        widget.state.repeatMode == BitifyRepeatMode.one
-                            ? 'One'
-                            : (widget.state.repeatMode == BitifyRepeatMode.all ? 'All' : 'Repeat'),
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: widget.state.repeatMode != BitifyRepeatMode.off
-                              ? FontWeight.w800
-                              : FontWeight.w600,
-                          color: widget.state.repeatMode != BitifyRepeatMode.off
-                              ? p.primary
-                              : p.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ],
-      ),
+              ],
+            );
+          },
+        ),
+      ],
     );
   }
 
@@ -1691,33 +1473,6 @@ class _NowPlayingScreenState extends State<NowPlayingScreen>
                   ),
                 );
               },
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  /// Visible bottom logo and brand indicator in player
-  Widget _buildBottomLogo(SongColorPalette p) {
-    return Center(
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Image.asset(
-            'assets/bitify_logo.png',
-            height: 18,
-            width: 18,
-            fit: BoxFit.contain,
-          ),
-          const SizedBox(width: 8),
-          Text(
-            'BITIFY MASTER AUDIO',
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 2.0,
-              color: p.textSecondary,
             ),
           ),
         ],
